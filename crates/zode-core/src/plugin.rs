@@ -162,6 +162,12 @@ pub const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
             "TeamRelease",
         ],
     ),
+    (
+        "computer",
+        "Built-in computer-use control (macOS: read the accessibility tree, screenshot, \
+         click, type, key, scroll, drag)",
+        &["computer_read", "computer_act"],
+    ),
 ];
 
 /// The tool group a tool belongs to, if any. `None` → always-on (Skill,
@@ -348,6 +354,12 @@ mod tests {
         assert_eq!(group_of("BrowserEval"), Some("browser"));
         assert_eq!(group_of("BrowserTabs"), Some("browser"));
         assert_eq!(group_of("BrowserUpload"), Some("browser"));
+    }
+
+    #[test]
+    fn computer_tools_are_grouped() {
+        assert_eq!(group_of("computer_read"), Some("computer"));
+        assert_eq!(group_of("computer_act"), Some("computer"));
     }
 
     #[test]
