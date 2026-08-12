@@ -26,8 +26,10 @@ const MAX_SOURCE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_CACHE_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// SVG documents are never rasterized here (a full SVG renderer was
-/// rejected on `cargo-deny` advisories elsewhere in this codebase) - an SVG
-/// item keeps the icon-tile placeholder/click-to-open path forever.
+/// rejected on `cargo-deny` advisories elsewhere in this codebase). Simple
+/// single-path documents are probed into a `VectorPath` and drawn inline
+/// via the render backend's path parser; every other SVG keeps the
+/// icon-tile placeholder/click-to-open path (rich-content-v1 section 3 / section 6).
 const SVG_MEDIA_TYPE: &str = "image/svg+xml";
 
 /// Outcome of resolving one `ImageItem::path` to pixels, cached per item id.
@@ -42,7 +44,11 @@ pub(super) enum TranscriptImageState {
     },
     /// The source file exceeded `MAX_SOURCE_BYTES`.
     TooLarge,
-    /// SVG, or any other format this loader intentionally never rasterizes.
+    /// A simple single-path SVG, extracted without rasterizing. Drawn
+    /// inline by the transcript widget via `svg_path_with_viewbox`.
+    VectorPath(zode_app_model::VectorPath),
+    /// SVG (or any other format this loader intentionally never
+    /// rasterizes) that did not extract as a simple vector.
     Unsupported,
     /// Missing file, unreadable, or an image decode failure (corrupt or
     /// unrecognized bytes) - never a panic, always this state.
@@ -54,6 +60,9 @@ pub(super) enum TranscriptImageState {
 /// (mirrors `ExternalApplicationService` in `app/open-with.rs`).
 pub(super) trait TranscriptImageLoader: Send + Sync {
     fn load(&self, path: &str) -> TranscriptImageState;
+    /// SVG-specific probe: reads the file (size-capped) and extracts a
+    /// simple single-path vector from it. Never rasterizes.
+    fn load_svg(&self, path: &str) -> TranscriptImageState;
 }
 
 struct LocalTranscriptImageLoader;
@@ -97,6 +106,39 @@ impl LocalTranscriptImageLoader {
 impl TranscriptImageLoader for LocalTranscriptImageLoader {
     fn load(&self, path: &str) -> TranscriptImageState {
         Self::load_capped(path, MAX_SOURCE_BYTES)
+    }
+
+    fn load_svg(&self, path: &str) -> TranscriptImageState {
+        Self::load_svg_capped(path, MAX_SOURCE_BYTES)
+    }
+}
+
+impl LocalTranscriptImageLoader {
+    /// Size-capped SVG probe: same `TooLarge`/read-failure handling as
+    /// `load_capped`, then a pure-text extraction of the simple vector
+    /// (see `zode_app_model::svg`). Invalid UTF-8 or a document the probe
+    /// rejects lands in `Unsupported`, never in `DecodeFailed` - this
+    /// loader does not rasterize, so there is no decode step to fail.
+    fn load_svg_capped(path: &str, max_bytes: u64) -> TranscriptImageState {
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(_) => return TranscriptImageState::DecodeFailed,
+        };
+        if metadata.len() > max_bytes {
+            return TranscriptImageState::TooLarge;
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(_) => return TranscriptImageState::DecodeFailed,
+        };
+        let source = match String::from_utf8(bytes) {
+            Ok(source) => source,
+            Err(_) => return TranscriptImageState::Unsupported,
+        };
+        match zode_app_model::extract_simple_vector_path(&source) {
+            Some(vector) => TranscriptImageState::VectorPath(vector),
+            None => TranscriptImageState::Unsupported,
+        }
     }
 }
 
@@ -155,15 +197,13 @@ impl TranscriptImageEffect {
 
     /// Starts a background load for `item` unless it is already cached
     /// (loaded, too-large, unsupported, or failed) or already in flight.
-    /// SVG never spawns a load - it is marked `Unsupported` synchronously.
+    /// SVG items use the size-capped probe loader (`load_svg`) instead of
+    /// the raster decoder.
     pub(super) fn ensure_requested(&mut self, item: &ImageItem) {
         if self.cache.contains_key(&item.id) || self.in_flight.contains(&item.id) {
             return;
         }
-        if item.media_type == SVG_MEDIA_TYPE {
-            self.insert(item.id.clone(), TranscriptImageState::Unsupported);
-            return;
-        }
+        let is_svg = item.media_type == SVG_MEDIA_TYPE;
         self.in_flight.insert(item.id.clone());
         let sender = self.result_sender.clone();
         let wake = Arc::clone(&self.wake);
@@ -171,9 +211,15 @@ impl TranscriptImageEffect {
         let item_id = item.id.clone();
         let path = item.path.clone();
         tokio::spawn(async move {
-            let state = tokio::task::spawn_blocking(move || loader.load(&path))
-                .await
-                .unwrap_or(TranscriptImageState::DecodeFailed);
+            let state = tokio::task::spawn_blocking(move || {
+                if is_svg {
+                    loader.load_svg(&path)
+                } else {
+                    loader.load(&path)
+                }
+            })
+            .await
+            .unwrap_or(TranscriptImageState::DecodeFailed);
             if sender.send(LoadOutcome { item_id, state }).is_ok() {
                 wake();
             }
@@ -247,7 +293,15 @@ impl TranscriptImageSource for TranscriptImageEffect {
             }),
             TranscriptImageState::TooLarge
             | TranscriptImageState::Unsupported
-            | TranscriptImageState::DecodeFailed => None,
+            | TranscriptImageState::DecodeFailed
+            | TranscriptImageState::VectorPath(_) => None,
+        }
+    }
+
+    fn lookup_vector(&self, item: &ImageItem) -> Option<&zode_app_model::VectorPath> {
+        match &self.cache.get(&item.id)?.state {
+            TranscriptImageState::VectorPath(vector) => Some(vector),
+            _ => None,
         }
     }
 }
@@ -381,6 +435,11 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.state.clone()
         }
+
+        fn load_svg(&self, _path: &str) -> TranscriptImageState {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.state.clone()
+        }
     }
 
     fn effect_with_fixed_result(
@@ -455,24 +514,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn svg_items_are_marked_unsupported_without_spawning_a_load() {
-        struct PanicLoader;
-        impl TranscriptImageLoader for PanicLoader {
+    async fn simple_svg_item_loads_into_a_vector_path_state() {
+        struct PanicRasterLoader;
+        impl TranscriptImageLoader for PanicRasterLoader {
             fn load(&self, _path: &str) -> TranscriptImageState {
-                panic!("SVG items must never reach the loader");
+                panic!("SVG items must never reach the raster loader");
+            }
+
+            fn load_svg(&self, _path: &str) -> TranscriptImageState {
+                TranscriptImageState::VectorPath(zode_app_model::VectorPath {
+                    d: "M4 4h16v16H4z".into(),
+                    view_box: 24.0,
+                    fill: None,
+                })
             }
         }
-        let mut effect = TranscriptImageEffect::with_loader_and_wake(Arc::new(PanicLoader), || {});
+        let mut effect =
+            TranscriptImageEffect::with_loader_and_wake(Arc::new(PanicRasterLoader), || {});
         let item = image_item("image:svg", "/tmp/icon.svg", "image/svg+xml");
 
         effect.ensure_requested(&item);
+        assert!(effect.in_flight.contains(&item.id));
 
-        assert!(!effect.in_flight.contains(&item.id));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !effect.cache.contains_key(&item.id) {
+                effect.drain();
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the vector load should land in the cache");
+
+        assert!(matches!(
+            effect.cache.get(&item.id).map(|entry| &entry.state),
+            Some(TranscriptImageState::VectorPath(
+                zode_app_model::VectorPath { view_box: 24.0, .. }
+            ))
+        ));
+        // Vectors are not raster bytes: the raster lookup stays empty while
+        // the vector lookup resolves (the widget draws the path then).
+        assert!(effect.lookup(&item).is_none());
+        let vector = effect.lookup_vector(&item).expect("vector lookup resolves");
+        assert_eq!(vector.d, "M4 4h16v16H4z");
+    }
+
+    #[tokio::test]
+    async fn non_simple_svg_item_lands_in_unsupported_state() {
+        struct ComplexSvgLoader;
+        impl TranscriptImageLoader for ComplexSvgLoader {
+            fn load(&self, _path: &str) -> TranscriptImageState {
+                panic!("SVG items must never reach the raster loader");
+            }
+
+            fn load_svg(&self, _path: &str) -> TranscriptImageState {
+                TranscriptImageState::Unsupported
+            }
+        }
+        let mut effect =
+            TranscriptImageEffect::with_loader_and_wake(Arc::new(ComplexSvgLoader), || {});
+        let item = image_item("image:svg", "/tmp/icon.svg", "image/svg+xml");
+
+        effect.ensure_requested(&item);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !effect.cache.contains_key(&item.id) {
+                effect.drain();
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the svg probe should land in the cache");
+
         assert!(matches!(
             effect.cache.get(&item.id).map(|entry| &entry.state),
             Some(TranscriptImageState::Unsupported)
         ));
         assert!(effect.lookup(&item).is_none());
+        assert!(effect.lookup_vector(&item).is_none());
     }
 
     #[tokio::test]
@@ -503,6 +620,10 @@ mod tests {
         fn load(&self, _path: &str) -> TranscriptImageState {
             panic!("this test never spawns a real load");
         }
+
+        fn load_svg(&self, _path: &str) -> TranscriptImageState {
+            panic!("this test never spawns a real load");
+        }
     }
 
     #[test]
@@ -525,6 +646,75 @@ mod tests {
         let state = LocalTranscriptImageLoader::load_capped(
             "/tmp/zode-image-loader-missing-file-fixture.png",
             super::MAX_SOURCE_BYTES,
+        );
+        assert_eq!(state, TranscriptImageState::DecodeFailed);
+    }
+
+    #[test]
+    fn svg_probe_extracts_a_simple_path_from_a_real_file() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!(
+            "zode-svg-simple-{}.svg",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(
+            &path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="#ff8800"/></svg>"##,
+        )
+        .unwrap();
+
+        let state = LocalTranscriptImageLoader::load_svg_capped(path.to_str().unwrap(), 4096);
+
+        assert!(matches!(
+            state,
+            TranscriptImageState::VectorPath(zode_app_model::VectorPath {
+                view_box: 24.0,
+                fill: Some([0xff, 0x88, 0x00, 0xff]),
+                ..
+            })
+        ));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn svg_probe_rejects_a_complex_document_from_a_real_file() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!(
+            "zode-svg-complex-{}.svg",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(
+            &path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none"><path d="M4 4h16v16H4z"/></g></svg>"#,
+        )
+        .unwrap();
+
+        let state = LocalTranscriptImageLoader::load_svg_capped(path.to_str().unwrap(), 4096);
+
+        assert_eq!(state, TranscriptImageState::Unsupported);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn oversized_svg_still_lands_in_too_large() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!(
+            "zode-svg-large-{}.svg",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(&path, b"<svg></svg>").unwrap();
+
+        let state = LocalTranscriptImageLoader::load_svg_capped(path.to_str().unwrap(), 4);
+
+        assert_eq!(state, TranscriptImageState::TooLarge);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn missing_svg_file_reports_decode_failed() {
+        let state = LocalTranscriptImageLoader::load_svg_capped(
+            "/tmp/zode-svg-loader-missing-fixture.svg",
+            4096,
         );
         assert_eq!(state, TranscriptImageState::DecodeFailed);
     }

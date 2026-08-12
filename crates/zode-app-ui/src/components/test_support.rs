@@ -28,6 +28,15 @@ pub(crate) struct SvgCall {
     pub(crate) width: f32,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SvgFillCall {
+    pub(crate) d: String,
+    pub(crate) top_left: Point2D,
+    pub(crate) size: f32,
+    pub(crate) viewbox: f32,
+    pub(crate) color: Color,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ShadowCall {
     pub(crate) rect: Rect,
@@ -49,6 +58,7 @@ pub(crate) struct RecordingPainter {
     pub(crate) fills: Vec<FillCall>,
     pub(crate) strokes: Vec<StrokeCall>,
     pub(crate) svg_strokes: Vec<SvgCall>,
+    pub(crate) svg_fills: Vec<SvgFillCall>,
     pub(crate) shadows: Vec<ShadowCall>,
     pub(crate) texts: Vec<TextCall>,
 }
@@ -110,6 +120,16 @@ impl Painter for RecordingPainter {
             size,
             color,
             width,
+        });
+    }
+
+    fn fill_svg_path(&mut self, d: &str, top_left: Point2D, size: f32, viewbox: f32, color: Color) {
+        self.svg_fills.push(SvgFillCall {
+            d: d.to_owned(),
+            top_left,
+            size,
+            viewbox,
+            color,
         });
     }
 

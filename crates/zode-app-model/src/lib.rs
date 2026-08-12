@@ -16,6 +16,7 @@ mod session_navigation;
 mod settings_reducer;
 mod sidebar_navigation;
 mod state;
+mod svg;
 mod task_navigation;
 mod transcript;
 #[path = "transcript-find.rs"]
@@ -40,6 +41,7 @@ pub use reducer::{
 };
 pub use settings_reducer::{reduce_settings_command, SettingsCommandOutcome};
 pub use state::*;
+pub use svg::{extract_simple_vector_path, VectorPath};
 pub use transcript::{
     default_tool_expanded, tool_category, ActivityEntry, AttachmentMetadata, ConversationAnchor,
     FileArtifact, GoalProgress, ImageItem, MessageFeedback, ToolCategory, TranscriptItem,

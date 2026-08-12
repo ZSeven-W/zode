@@ -73,7 +73,19 @@ impl Painter for FramePainter<'_> {
     }
 
     fn fill_svg_path(&mut self, d: &str, top_left: Point2D, size: f32, viewbox: f32, color: Color) {
-        let scale = if viewbox > 0.0 { size / viewbox } else { size };
+        // A positive viewBox routes through the cached
+        // `svg_path_with_viewbox` (uniform scale into the box, centered),
+        // which is how transcript vector previews are drawn. The viewbox
+        // <= 0 fallback keeps the historical fit-to-box behavior.
+        if viewbox > 0.0 {
+            let rect = Rect::xywh(top_left.x, top_left.y, size, size);
+            if let Some(path) = self.backend.svg_path_with_viewbox(d, rect, viewbox) {
+                self.canvas
+                    .draw_path(&path, &skia_paint(color, PaintStyle::Fill, 0.0));
+            }
+            return;
+        }
+        let scale = size;
         let Some(path) = skia_safe::utils::parse_path::from_svg(d) else {
             return;
         };

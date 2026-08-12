@@ -18,7 +18,7 @@ mod menu_row;
 mod pill;
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 pub use button::{Button, ButtonVariant};
 pub use card::Card;

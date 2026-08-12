@@ -1,5 +1,5 @@
-use jian_widgets::{ImageDrawMode, Painter, Point2D, Rect};
-use zode_app_model::ImageItem;
+use jian_widgets::{Color, ImageDrawMode, Painter, Point2D, Rect};
+use zode_app_model::{ImageItem, VectorPath};
 
 use crate::{stable_widget_id, RectExt, SemanticIcon, ZodeTheme};
 
@@ -34,6 +34,15 @@ const IMAGE_SOURCE_NAMESPACE: u8 = 0xA0;
 /// implements this trait over it.
 pub trait TranscriptImageSource {
     fn lookup(&self, item: &ImageItem) -> Option<TranscriptImageBytes<'_>>;
+
+    /// Vector probe for the same item: a simple single-path SVG extracted
+    /// by the host (see `zode_app_model::svg`). The inline card paints the
+    /// path when this resolves and the raster lookup does not. Defaults to
+    /// `None` so host-side sources that predate vector previews keep
+    /// working unchanged.
+    fn lookup_vector(&self, _item: &ImageItem) -> Option<&VectorPath> {
+        None
+    }
 }
 
 pub struct TranscriptImageBytes<'a> {
@@ -104,10 +113,32 @@ pub(super) fn paint(
         );
         painter.restore();
         painter.stroke_round_rect(inner, 8.0, theme.tokens.border, 1.0);
+    } else if let Some(vector) = image_source.and_then(|source| source.lookup_vector(item)) {
+        paint_vector(painter, inner, vector, theme);
     } else {
         paint_placeholder(painter, inner, item, theme);
     }
     paint_zoom_hint(painter, inner, theme);
+}
+
+/// Renders an extracted simple SVG path inline (rich-content-v1 section 3,
+/// path tier): a uniform-fit vector fill centered in `rect`, using the
+/// path's own hex `fill` when present and the theme foreground token
+/// otherwise (legible in both light and dark themes - no new color
+/// literals).
+fn paint_vector(painter: &mut dyn Painter, rect: Rect, vector: &VectorPath, theme: &ZodeTheme) {
+    let size = rect.size.x.min(rect.size.y).max(1.0);
+    let top_left = Point2D::new(
+        rect.origin.x + (rect.size.x - size) / 2.0,
+        rect.origin.y + (rect.size.y - size) / 2.0,
+    );
+    let color = match vector.fill {
+        Some([r, g, b, a]) => Color::rgba_u8(r, g, b, a as f32 / 255.0),
+        None => theme.tokens.foreground,
+    };
+    // The backend resolves this through `svg_path_with_viewbox`, which
+    // uniform-scales the square viewBox into the box and centers it.
+    painter.fill_svg_path(&vector.d, top_left, size, vector.view_box, color);
 }
 
 /// Rendered when the host has not (yet) supplied decoded bytes for this
@@ -206,5 +237,145 @@ mod tests {
         let mut b = item(None, None);
         b.path = "/other/path.png".into();
         assert_eq!(image_source_id(&a), image_source_id(&b));
+    }
+
+    /// Fake host source standing in for the app-side image effect.
+    struct FakeSource {
+        bytes: Option<TranscriptImageBytes<'static>>,
+        vector: Option<VectorPath>,
+    }
+
+    impl FakeSource {
+        fn placeholder() -> Self {
+            Self {
+                bytes: None,
+                vector: None,
+            }
+        }
+    }
+
+    impl TranscriptImageSource for FakeSource {
+        fn lookup(&self, _item: &ImageItem) -> Option<TranscriptImageBytes<'_>> {
+            self.bytes.as_ref().map(|bytes| TranscriptImageBytes {
+                encoded: bytes.encoded,
+                width: bytes.width,
+                height: bytes.height,
+            })
+        }
+
+        fn lookup_vector(&self, _item: &ImageItem) -> Option<&VectorPath> {
+            self.vector.as_ref()
+        }
+    }
+
+    fn svg_item() -> ImageItem {
+        ImageItem {
+            id: "image:svg".into(),
+            path: "/repo/icon.svg".into(),
+            media_type: "image/svg+xml".into(),
+            width: None,
+            height: None,
+        }
+    }
+
+    fn simple_vector() -> VectorPath {
+        VectorPath {
+            d: "M4 4h16v16H4z".into(),
+            view_box: 24.0,
+            fill: None,
+        }
+    }
+
+    #[test]
+    fn inline_path_uses_fill_or_theme_foreground_token() {
+        // No fill attribute: the theme foreground token is used, so the
+        // vector stays legible in both light and dark themes.
+        let mut painter = crate::components::test_support::RecordingPainter::default();
+        let source = FakeSource {
+            bytes: None,
+            vector: Some(simple_vector()),
+        };
+        let theme = ZodeTheme::light();
+        let rect = Rect::xywh(0.0, 0.0, 200.0, 120.0);
+        paint(&mut painter, rect, &svg_item(), Some(&source), &theme);
+        let call = painter
+            .svg_fills
+            .first()
+            .expect("the vector path is painted inline");
+        assert_eq!(call.d, "M4 4h16v16H4z");
+        assert_eq!(call.viewbox, 24.0);
+        assert_eq!(call.color, theme.tokens.foreground);
+        // Centered square fit inside the 200x120 inner rect.
+        assert_eq!(call.size, 96.0);
+        assert_eq!(call.top_left.x, 52.0);
+        assert_eq!(call.top_left.y, 12.0);
+    }
+
+    #[test]
+    fn inline_path_with_hex_fill_uses_the_document_color() {
+        let mut painter = crate::components::test_support::RecordingPainter::default();
+        let mut vector = simple_vector();
+        vector.fill = Some([0xff, 0x88, 0x00, 0xff]);
+        let source = FakeSource {
+            bytes: None,
+            vector: Some(vector),
+        };
+        paint(
+            &mut painter,
+            Rect::xywh(0.0, 0.0, 100.0, 100.0),
+            &svg_item(),
+            Some(&source),
+            &ZodeTheme::dark(),
+        );
+        let call = painter.svg_fills.first().expect("vector painted");
+        assert_eq!(call.color, jian_widgets::Color::rgb_u8(0xff, 0x88, 0x00));
+    }
+
+    #[test]
+    fn placeholder_path_is_painted_when_no_raster_or_vector_resolves() {
+        let mut painter = crate::components::test_support::RecordingPainter::default();
+        let source = FakeSource::placeholder();
+        paint(
+            &mut painter,
+            Rect::xywh(0.0, 0.0, 240.0, 164.0),
+            &svg_item(),
+            Some(&source),
+            &ZodeTheme::light(),
+        );
+        assert!(
+            painter.svg_fills.is_empty(),
+            "no vector is drawn for a placeholder item"
+        );
+        assert!(
+            !painter.svg_strokes.is_empty(),
+            "the placeholder paints the icon tile"
+        );
+    }
+
+    #[test]
+    fn raster_bytes_win_over_any_vector() {
+        // The raster branch takes precedence: an item with both a decode
+        // and a vector (cannot happen in practice - media types are
+        // disjoint - but the paint path must not double-draw).
+        let mut painter = crate::components::test_support::RecordingPainter::default();
+        let source = FakeSource {
+            bytes: Some(TranscriptImageBytes {
+                encoded: &[1, 2, 3],
+                width: 4,
+                height: 4,
+            }),
+            vector: Some(simple_vector()),
+        };
+        paint(
+            &mut painter,
+            Rect::xywh(0.0, 0.0, 120.0, 120.0),
+            &item(Some(4), Some(4)),
+            Some(&source),
+            &ZodeTheme::light(),
+        );
+        assert!(
+            painter.svg_fills.is_empty(),
+            "raster bytes take precedence over the vector branch"
+        );
     }
 }
