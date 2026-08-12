@@ -226,6 +226,7 @@ impl DesktopApp {
         if super::computer_use::consume_computer_use_command(
             &mut self.app_state,
             self.external_open.as_ref(),
+            self.computer_app_policy.as_deref(),
             &command,
         ) {
             self.rebuild_frame_snapshot();

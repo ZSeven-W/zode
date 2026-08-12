@@ -1,7 +1,7 @@
 use jian_widgets::{Color, Painter, Point2D, Rect, TextLayout};
 use zode_app_model::{
-    demo_state, AppCommand, IntegrationsTab, LoadState, LocalSettingFact, SettingsCategory,
-    ShellPage, ShellRoute,
+    demo_state, AppCommand, ComputerUseSnapshot, IntegrationsTab, LoadState, LocalSettingFact,
+    SettingsCategory, ShellPage, ShellRoute,
 };
 use zode_app_ui::{
     Insets, SettingsPanel, WorkspaceLayout, WorkspaceSnapshot, ZodeTheme, SETTINGS_BACK_ID,
@@ -378,6 +378,31 @@ fn typed_detail_pages_render_real_or_explicitly_unavailable_state() {
         assert!(text.contains(title));
         assert!(text.contains(evidence));
         assert!(!text.contains("即将支持"));
+    }
+}
+
+#[test]
+fn computer_use_copy_describes_prompt_bypass_and_exclusive_modes() {
+    let mut state = demo_state();
+    state.shell.page = ShellPage::Settings;
+    state.presentation.route = ShellRoute::Settings(SettingsCategory::ComputerUse);
+    state.local_settings.computer = LoadState::Ready(ComputerUseSnapshot::default());
+
+    let text = paint_settings(&state).texts.join("\n");
+    for expected in [
+        "电脑操控工具（重启后生效）",
+        "允许名单外应用请求确认（Any App）",
+        "电脑操控应用名单（名单内无需确认）",
+        "尚未添加应用。Any App 打开时，名单外应用会请求确认；关闭时，名单外应用拒绝操作。",
+    ] {
+        assert!(text.contains(expected), "missing policy copy: {expected}");
+    }
+    for stale in [
+        "电脑操控工具（新会话生效）",
+        "Any App 关闭时生效",
+        "关闭 Any App 后，将仅允许",
+    ] {
+        assert!(!text.contains(stale), "stale policy copy: {stale}");
     }
 }
 

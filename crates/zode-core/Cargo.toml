@@ -102,8 +102,9 @@ objc2-core-graphics = { workspace = true, features = [
   "CGEventTypes",
   "CGRemoteOperation",
   "CGWindow",
+  "libc",
 ] }
-objc2-foundation = { workspace = true, features = ["NSArray"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle"] }
 objc2-image-io = { version = "0.3.2", default-features = false, features = [
   "CGImageDestination",
   "objc2",

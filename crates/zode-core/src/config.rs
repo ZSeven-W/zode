@@ -680,20 +680,32 @@ pub struct ExternalAgentEntry {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ComputerConfig {
+    /// Whether future engine sessions register the `computer_*` tools.
+    /// Changing this flag does not rewrite a tool registry already handed to
+    /// a running model session.
     pub enabled: Option<bool>,
-    /// App names the agent may operate on without a per-call approval
-    /// prompt (Codex parity). Only consulted once the gate wires this in —
-    /// see `any_app`'s doc comment for the current M1 scope.
+    /// App names `computer_act` may operate on without a per-call approval
+    /// prompt. The live policy uses the app identity returned by the latest
+    /// `computer_read app_state`, never an app name supplied by the model.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allowed_apps: Vec<String>,
-    /// When true, `allowed_apps` is a blanket bypass — any app is allowed
-    /// without a per-call approval prompt. Config + desktop UI only in M1
-    /// (see docs/proposals/computer-use.md §1); `computer_act`'s
-    /// `PermissionGatedTool` does not yet consult either field, so today's
-    /// actual behavior is "always ask", regardless of this value. Defaults
-    /// to `true` so the config's stated intent matches that real behavior
-    /// until the gate consult lands.
+    /// What the allowlist means for unlisted apps:
+    ///
+    /// - `true` (the default): the list is a prompt-bypass set — listed
+    ///   apps skip the per-app approval, everything else keeps the
+    ///   interactive per-app prompt. This is exactly the behavior that
+    ///   predates this field, so the default never widens permissions.
+    /// - `false`: the list is exclusive — unlisted apps are denied
+    ///   without prompting (fail-closed allowlist mode).
+    ///
+    /// The desktop settings page updates `allowed_apps`/`any_app` in place for
+    /// loaded sessions; no engine restart is required for policy changes.
     pub any_app: Option<bool>,
+    /// Monotonic authorization-policy revision. It prevents an older
+    /// cross-process `AllowAlways` grant from surviving an A→B→A policy
+    /// cycle whose final allowlist happens to equal its starting value.
+    #[serde(skip_serializing_if = "is_default")]
+    pub policy_revision: u64,
 }
 
 impl ComputerConfig {
@@ -703,6 +715,10 @@ impl ComputerConfig {
 
     pub fn any_app(&self) -> bool {
         self.any_app.unwrap_or(true)
+    }
+
+    pub fn bump_policy_revision(&mut self) {
+        self.policy_revision = self.policy_revision.saturating_add(1);
     }
 }
 
@@ -1863,6 +1879,78 @@ impl ConfigManager {
         Self::load_file(&Self::global_path_in(config_dir))
     }
 
+    /// Atomically update the global config under a cross-process advisory
+    /// lock, returning the exact value that was persisted.
+    ///
+    /// Settings surfaces must use this for read-modify-write operations so
+    /// independent Zode windows cannot overwrite each other's fields.
+    pub fn update_global_in(
+        config_dir: &Path,
+        update: impl FnOnce(&mut ZodeConfig),
+    ) -> Result<ZodeConfig, CoreError> {
+        Self::update_global_in_checked(config_dir, |config| {
+            update(config);
+            Ok(())
+        })
+    }
+
+    /// Fallible variant of [`Self::update_global_in`]. Validation and the
+    /// mutation both run while the cross-process lock is held; a validation
+    /// error publishes no file.
+    pub fn update_global_in_checked(
+        config_dir: &Path,
+        update: impl FnOnce(&mut ZodeConfig) -> Result<(), CoreError>,
+    ) -> Result<ZodeConfig, CoreError> {
+        std::fs::create_dir_all(config_dir)?;
+        let path = Self::global_path_in(config_dir);
+        let _lock = StateFileLock::acquire(&path)?;
+        let mut config = Self::load_file(&path)?;
+        update(&mut config)?;
+        let json = serde_json::to_string_pretty(&config)?;
+        write_atomic(&path, json.as_bytes())?;
+        Ok(config)
+    }
+
+    /// Atomically update the process-global config under the same
+    /// cross-process lock as [`Self::update_global_in`].
+    pub fn update_global(update: impl FnOnce(&mut ZodeConfig)) -> Result<ZodeConfig, CoreError> {
+        Self::update_global_in(&Self::config_dir()?, update)
+    }
+
+    /// Fallible process-global counterpart to
+    /// [`Self::update_global_in_checked`].
+    pub fn update_global_checked(
+        update: impl FnOnce(&mut ZodeConfig) -> Result<(), CoreError>,
+    ) -> Result<ZodeConfig, CoreError> {
+        Self::update_global_in_checked(&Self::config_dir()?, update)
+    }
+
+    /// Atomically patch the raw global JSON document while preserving keys
+    /// unknown to this build. The closure runs under the same cross-process
+    /// lock as typed config updates.
+    pub fn update_global_document_in(
+        config_dir: &Path,
+        update: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
+        std::fs::create_dir_all(config_dir)?;
+        let path = Self::global_path_in(config_dir);
+        let _lock = StateFileLock::acquire(&path)?;
+        let mut document = match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                serde_json::Value::Object(serde_json::Map::new())
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let object = document
+            .as_object_mut()
+            .ok_or_else(|| CoreError::Other("config.json must contain an object".into()))?;
+        update(object)?;
+        let json = serde_json::to_string_pretty(&document)?;
+        write_atomic(&path, json.as_bytes())?;
+        Ok(())
+    }
+
     /// Persist the browser target selected from the interactive `/browser`
     /// controls. This is a read-modify-write so unrelated global settings are
     /// preserved, and the normal atomic config writer publishes the update.
@@ -1872,9 +1960,11 @@ impl ConfigManager {
                 "invalid browser target {target:?} (expected managed | bridge)"
             )));
         }
-        let mut cfg = Self::load_global()?;
-        cfg.browser.default_target = Some(target.to_string());
-        Self::save_global(&cfg)
+        let config_dir = Self::config_dir()?;
+        Self::update_global_in(&config_dir, |cfg| {
+            cfg.browser.default_target = Some(target.to_string());
+        })
+        .map(|_| ())
     }
 
     /// Persist whether built-in browser control is enabled by default.
@@ -1882,9 +1972,11 @@ impl ConfigManager {
     /// `/browser` panel exposes the browser config itself, while `/plugin`
     /// remains responsible for plugin-group policy.
     pub fn persist_browser_enabled(enabled: bool) -> Result<(), CoreError> {
-        let mut cfg = Self::load_global()?;
-        cfg.browser.enabled = Some(enabled);
-        Self::save_global(&cfg)
+        let config_dir = Self::config_dir()?;
+        Self::update_global_in(&config_dir, |cfg| {
+            cfg.browser.enabled = Some(enabled);
+        })
+        .map(|_| ())
     }
 
     /// On first run, drop a starter `config.json` into the global config dir so
@@ -1898,14 +1990,17 @@ impl ConfigManager {
 
     /// Ensure the starter config exists beneath an explicit config directory.
     pub fn ensure_default_global_in(config_dir: &Path) -> Result<bool, CoreError> {
+        std::fs::create_dir_all(config_dir)?;
         let path = Self::global_path_in(config_dir);
+        let _lock = StateFileLock::acquire(&path)?;
         if path.exists() {
             return Ok(false);
         }
         let mut cfg = ZodeConfig::default();
         cfg.provider.r#type = Some(ProviderKind::Anthropic);
         cfg.provider.model = Some(DEFAULT_STARTER_MODEL.to_string());
-        Self::save_global_in(config_dir, &cfg)?;
+        let json = serde_json::to_string_pretty(&cfg)?;
+        write_atomic(&path, json.as_bytes())?;
         Ok(true)
     }
 
@@ -2479,6 +2574,71 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_global_updates_preserve_each_application_entry() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(6));
+        let mut writers = Vec::new();
+        for writer in 0..6 {
+            let config_dir = config_dir.path().to_path_buf();
+            let barrier = barrier.clone();
+            writers.push(std::thread::spawn(move || {
+                barrier.wait();
+                ConfigManager::update_global_in(&config_dir, |config| {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    config.computer.allowed_apps.push(format!("App{writer}"));
+                })
+                .unwrap();
+            }));
+        }
+        for writer in writers {
+            writer.join().unwrap();
+        }
+
+        let config = ConfigManager::load_global_in(config_dir.path()).unwrap();
+        assert_eq!(config.computer.allowed_apps.len(), 6);
+        for writer in 0..6 {
+            assert!(config
+                .computer
+                .allowed_apps
+                .contains(&format!("App{writer}")));
+        }
+    }
+
+    #[test]
+    fn concurrent_global_updates_preserve_unrelated_settings_fields() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let app_writer = {
+            let config_dir = config_dir.path().to_path_buf();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                ConfigManager::update_global_in(&config_dir, |config| {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    config.computer.allowed_apps.push("Notes".into());
+                })
+                .unwrap();
+            })
+        };
+        let provider_writer = {
+            let config_dir = config_dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                barrier.wait();
+                ConfigManager::update_global_in(&config_dir, |config| {
+                    config.provider.model = Some("test-model".into());
+                })
+                .unwrap();
+            })
+        };
+        app_writer.join().unwrap();
+        provider_writer.join().unwrap();
+
+        let config = ConfigManager::load_global_in(config_dir.path()).unwrap();
+        assert_eq!(config.computer.allowed_apps, vec!["Notes"]);
+        assert_eq!(config.provider.model.as_deref(), Some("test-model"));
+    }
+
+    #[test]
     fn corrupt_project_state_falls_back_to_a_fresh_object() {
         let cwd = tempfile::tempdir().unwrap();
         let path = ConfigManager::project_state_path(cwd.path());
@@ -2692,6 +2852,36 @@ mod tests {
             Some("mono")
         );
         std::env::remove_var("ZODE_CONFIG_DIR");
+    }
+
+    #[test]
+    fn concurrent_default_initialization_never_replaces_a_config_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+
+        let init_dir = dir.path().to_path_buf();
+        let init_barrier = barrier.clone();
+        let initializer = std::thread::spawn(move || {
+            init_barrier.wait();
+            ConfigManager::ensure_default_global_in(&init_dir).unwrap();
+        });
+
+        let update_dir = dir.path().to_path_buf();
+        let update_barrier = barrier.clone();
+        let updater = std::thread::spawn(move || {
+            update_barrier.wait();
+            ConfigManager::update_global_in(&update_dir, |config| {
+                config.theme = Some("mono".into());
+            })
+            .unwrap();
+        });
+
+        barrier.wait();
+        initializer.join().unwrap();
+        updater.join().unwrap();
+
+        let saved = ConfigManager::load_global_in(dir.path()).unwrap();
+        assert_eq!(saved.theme.as_deref(), Some("mono"));
     }
 
     #[test]

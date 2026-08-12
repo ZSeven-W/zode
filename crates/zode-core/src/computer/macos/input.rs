@@ -1,15 +1,12 @@
 //! Input injection via `CGEvent`: mouse click/drag, keyboard (named keys +
-//! arbitrary Unicode text), and scroll. All events post at the HID system
-//! event tap (`CGEventTapLocation::HIDEventTap`), i.e. as if a real user
-//! acted — there is no per-app targeting at this layer; `AXUIElementPerformAction`
-//! (see `ax.rs`) is preferred for clicks when an element ref resolves, since
-//! it does not depend on window focus/z-order the way synthetic mouse
-//! coordinates do.
+//! arbitrary Unicode text), and scroll. Every synthetic event posts to the
+//! generation-bound pid after the backend verifies process/window identity;
+//! `AXUIElementPerformAction` (see `ax.rs`) remains preferred for clicks
+//! because it avoids coordinates.
 
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
-    CGEvent, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMouseButton,
-    CGScrollEventUnit,
+    CGEvent, CGEventSource, CGEventSourceStateID, CGEventType, CGMouseButton, CGScrollEventUnit,
 };
 
 use super::super::backend::ComputerError;
@@ -22,20 +19,32 @@ fn event_source() -> Option<objc2_core_foundation::CFRetained<CGEventSource>> {
     CGEventSource::new(CGEventSourceStateID::HIDSystemState)
 }
 
-fn post_mouse(down: CGEventType, up: CGEventType, point: CGPoint) -> Result<(), ComputerError> {
+pub(super) fn pointer_location() -> Result<(f64, f64), ComputerError> {
+    let event = CGEvent::new(None).ok_or_else(|| protocol_err("pointer-location"))?;
+    let point = CGEvent::location(Some(&event));
+    Ok((point.x, point.y))
+}
+
+fn post_mouse(
+    pid: i32,
+    down: CGEventType,
+    up: CGEventType,
+    point: CGPoint,
+) -> Result<(), ComputerError> {
     let source = event_source();
     let down_event = CGEvent::new_mouse_event(source.as_deref(), down, point, CGMouseButton::Left)
         .ok_or_else(|| protocol_err("mouse-down"))?;
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down_event));
+    CGEvent::post_to_pid(pid, Some(&down_event));
     let up_event = CGEvent::new_mouse_event(source.as_deref(), up, point, CGMouseButton::Left)
         .ok_or_else(|| protocol_err("mouse-up"))?;
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up_event));
+    CGEvent::post_to_pid(pid, Some(&up_event));
     Ok(())
 }
 
 /// Click (mouse down + up) at global logical coordinates.
-pub(super) fn click_at(x: f64, y: f64) -> Result<(), ComputerError> {
+pub(super) fn click_at(pid: i32, x: f64, y: f64) -> Result<(), ComputerError> {
     post_mouse(
+        pid,
         CGEventType::LeftMouseDown,
         CGEventType::LeftMouseUp,
         CGPoint::new(x, y),
@@ -44,7 +53,7 @@ pub(super) fn click_at(x: f64, y: f64) -> Result<(), ComputerError> {
 
 /// Drag from `(from_x, from_y)` to `(to_x, to_y)`: mouse down at the start,
 /// a dragged event at the end point, then mouse up there.
-pub(super) fn drag(from: (f64, f64), to: (f64, f64)) -> Result<(), ComputerError> {
+pub(super) fn drag(pid: i32, from: (f64, f64), to: (f64, f64)) -> Result<(), ComputerError> {
     let source = event_source();
     let from_point = CGPoint::new(from.0, from.1);
     let to_point = CGPoint::new(to.0, to.1);
@@ -56,7 +65,7 @@ pub(super) fn drag(from: (f64, f64), to: (f64, f64)) -> Result<(), ComputerError
         CGMouseButton::Left,
     )
     .ok_or_else(|| protocol_err("mouse-down"))?;
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down));
+    CGEvent::post_to_pid(pid, Some(&down));
 
     let dragged = CGEvent::new_mouse_event(
         source.as_deref(),
@@ -65,7 +74,7 @@ pub(super) fn drag(from: (f64, f64), to: (f64, f64)) -> Result<(), ComputerError
         CGMouseButton::Left,
     )
     .ok_or_else(|| protocol_err("mouse-dragged"))?;
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&dragged));
+    CGEvent::post_to_pid(pid, Some(&dragged));
 
     let up = CGEvent::new_mouse_event(
         source.as_deref(),
@@ -74,7 +83,7 @@ pub(super) fn drag(from: (f64, f64), to: (f64, f64)) -> Result<(), ComputerError
         CGMouseButton::Left,
     )
     .ok_or_else(|| protocol_err("mouse-up"))?;
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up));
+    CGEvent::post_to_pid(pid, Some(&up));
     Ok(())
 }
 
@@ -82,7 +91,7 @@ pub(super) fn drag(from: (f64, f64), to: (f64, f64)) -> Result<(), ComputerError
 /// whole string as its Unicode payload (`CGEventKeyboardSetUnicodeString`) —
 /// the standard technique for injecting text that isn't a single keystroke,
 /// since it sidesteps per-character virtual-keycode/layout mapping entirely.
-pub(super) fn type_text(text: &str) -> Result<(), ComputerError> {
+pub(super) fn type_text(pid: i32, text: &str) -> Result<(), ComputerError> {
     if text.is_empty() {
         return Ok(());
     }
@@ -93,14 +102,14 @@ pub(super) fn type_text(text: &str) -> Result<(), ComputerError> {
     unsafe {
         CGEvent::keyboard_set_unicode_string(Some(&down), units.len() as u64, units.as_ptr());
     }
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down));
+    CGEvent::post_to_pid(pid, Some(&down));
 
     let up = CGEvent::new_keyboard_event(source.as_deref(), 0, false)
         .ok_or_else(|| protocol_err("keyUp"))?;
     unsafe {
         CGEvent::keyboard_set_unicode_string(Some(&up), units.len() as u64, units.as_ptr());
     }
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up));
+    CGEvent::post_to_pid(pid, Some(&up));
     Ok(())
 }
 
@@ -126,21 +135,21 @@ fn keycode_for(name: &str) -> Option<u16> {
 }
 
 /// Press and release a named key (e.g. "Enter", "Escape", "ArrowDown").
-pub(super) fn key_press(name: &str) -> Result<(), ComputerError> {
+pub(super) fn key_press(pid: i32, name: &str) -> Result<(), ComputerError> {
     let code = keycode_for(name)
         .ok_or_else(|| ComputerError::NotFound(format!("unknown key name: {name:?}")))?;
     let source = event_source();
     let down = CGEvent::new_keyboard_event(source.as_deref(), code, true)
         .ok_or_else(|| protocol_err("keyDown"))?;
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down));
+    CGEvent::post_to_pid(pid, Some(&down));
     let up = CGEvent::new_keyboard_event(source.as_deref(), code, false)
         .ok_or_else(|| protocol_err("keyUp"))?;
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up));
+    CGEvent::post_to_pid(pid, Some(&up));
     Ok(())
 }
 
 /// Scroll by `dx`, `dy` pixels at the current pointer location.
-pub(super) fn scroll(dx: f64, dy: f64) -> Result<(), ComputerError> {
+pub(super) fn scroll(pid: i32, dx: f64, dy: f64) -> Result<(), ComputerError> {
     let source = event_source();
     let event = CGEvent::new_scroll_wheel_event2(
         source.as_deref(),
@@ -151,7 +160,7 @@ pub(super) fn scroll(dx: f64, dy: f64) -> Result<(), ComputerError> {
         0,
     )
     .ok_or_else(|| protocol_err("scroll"))?;
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+    CGEvent::post_to_pid(pid, Some(&event));
     Ok(())
 }
 

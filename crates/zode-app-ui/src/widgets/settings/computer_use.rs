@@ -1,11 +1,11 @@
 //! `SettingsCategory::ComputerUse` page: live TCC permission status (with a
 //! "打开系统设置" action), the `computer` tool group's enable switch, the
-//! "Any App" blanket-allowlist switch, and the allowed-apps list itself.
+//! "Any App" prompt policy, and the allowed-apps list itself.
 //!
-//! Scope note: the allowlist is config-backed here, but nothing in the
-//! approval gate consults it yet (see
-//! `zode_core::config::ComputerConfig::any_app`'s doc comment) - this page
-//! only reads/writes config and reports live permission grant state.
+//! The allowlist is enforced by `computer_act` against the app recorded by
+//! the latest `computer_read app_state`. Saved policy changes update loaded
+//! sessions in place; the tool-group switch requires a desktop restart, and
+//! `desktop_*` has its own separate permission ladder.
 
 use jian_core::text_input::TextInputState;
 use jian_widgets::{components::input::Input, HorizontalAlign, Painter, Rect};
@@ -150,7 +150,7 @@ pub(super) fn layout(content: Rect, state: &ZodeAppState, offset: f32) -> Comput
                 APPEARANCE_ROW_HEIGHT,
             ),
             viewport: content,
-            label: "电脑操控工具",
+            label: "电脑操控工具（重启后生效）",
             value: if snapshot.tool_group_enabled {
                 "打开".into()
             } else {
@@ -171,7 +171,7 @@ pub(super) fn layout(content: Rect, state: &ZodeAppState, offset: f32) -> Comput
                 APPEARANCE_ROW_HEIGHT,
             ),
             viewport: content,
-            label: "允许所有应用（Any App）",
+            label: "允许名单外应用请求确认（Any App）",
             value: if snapshot.any_app { "打开" } else { "关闭" }.into(),
             toggled: Some(snapshot.any_app),
             enabled: true,
@@ -474,7 +474,7 @@ pub(super) fn paint(
     paint_section_label(
         painter,
         layout.allowed_apps_section_label,
-        "允许操作的应用（Any App 关闭时生效）",
+        "电脑操控应用名单（名单内无需确认）",
         theme,
     );
     paint_card(painter, layout.allowed_apps_card, theme);
@@ -519,7 +519,7 @@ pub(super) fn paint(
     if layout.allowed_app_rows.is_empty() {
         paint_single_line(
             painter,
-            "尚未添加任何应用；关闭 Any App 后，将仅允许此处列出的应用。",
+            "尚未添加应用。Any App 打开时，名单外应用会请求确认；关闭时，名单外应用拒绝操作。",
             Rect::xywh(
                 layout.allowed_apps_card.origin.x + 18.0,
                 layout.allowed_apps_card.origin.y,

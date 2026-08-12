@@ -33,6 +33,8 @@ pub struct LocalAppRuntime {
     /// the actual browser the agent is driving instead of standing up a
     /// second, unrelated Chrome instance.
     browser: Arc<BrowserSession>,
+    /// Live policy read by every loaded `computer_act` tool.
+    computer_app_policy: Arc<zode_core::computer::ComputerAppPolicy>,
 }
 
 impl LocalAppRuntime {
@@ -47,6 +49,8 @@ impl LocalAppRuntime {
         let capabilities = capability_manifest(node_id, bootstrap.cfg.browser.enabled());
         let repository = LocalSessionRepository::new(&config_dir, node_id);
         let browser = bootstrap.template.browser.clone();
+        let computer_app_policy = bootstrap.template.computer_app_policy();
+        computer_app_policy.set_config_dir(&config_dir);
         let driver: Arc<dyn EngineDriver> = Arc::new(ZodeEngineDriver::new(
             node_id,
             bootstrap.template.clone(),
@@ -61,6 +65,7 @@ impl LocalAppRuntime {
             node_id,
             capabilities,
             browser,
+            computer_app_policy,
         )
     }
 
@@ -75,6 +80,8 @@ impl LocalAppRuntime {
         let node_id = load_node_id(&config_dir)?;
         let capabilities = capability_manifest(node_id, bootstrap.cfg.browser.enabled());
         let browser = bootstrap.template.browser.clone();
+        let computer_app_policy = bootstrap.template.computer_app_policy();
+        computer_app_policy.set_config_dir(&config_dir);
         Self::compose(
             bootstrap,
             driver,
@@ -82,6 +89,7 @@ impl LocalAppRuntime {
             node_id,
             capabilities,
             browser,
+            computer_app_policy,
         )
     }
 
@@ -93,6 +101,7 @@ impl LocalAppRuntime {
         node_id: NodeId,
         capabilities: CapabilityManifest,
         browser: Arc<BrowserSession>,
+        computer_app_policy: Arc<zode_core::computer::ComputerAppPolicy>,
     ) -> Result<Self, EndpointError> {
         let engine = Arc::new(EngineBackend::new(node_id, driver));
         let active = Arc::new(Mutex::new(HashMap::new()));
@@ -113,6 +122,7 @@ impl LocalAppRuntime {
             node_id,
             capabilities,
             browser,
+            computer_app_policy,
         })
     }
 
@@ -128,6 +138,10 @@ impl LocalAppRuntime {
     /// `browser_*` tools — see the `browser` field doc.
     pub fn browser_session(&self) -> Arc<BrowserSession> {
         self.browser.clone()
+    }
+
+    pub fn computer_app_policy(&self) -> Arc<zode_core::computer::ComputerAppPolicy> {
+        self.computer_app_policy.clone()
     }
 
     pub fn capabilities(&self) -> &CapabilityManifest {

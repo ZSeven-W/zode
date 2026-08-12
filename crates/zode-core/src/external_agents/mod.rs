@@ -141,7 +141,10 @@ fn merge_detected_presets(
     let mut changed = false;
 
     for item in detected {
-        if effective.agents.contains_key(&item.name) {
+        // `effective` was resolved before the global-config transaction. Check
+        // the locked, current global map as well so a concurrent registration
+        // (possibly with custom options) is never replaced by a default entry.
+        if effective.agents.contains_key(&item.name) || global.agents.contains_key(&item.name) {
             already_registered.push(item.name.clone());
         } else {
             global
@@ -170,15 +173,16 @@ pub fn detect_and_register_global(
 ) -> Result<ExternalAgentRegistrationReport, CoreError> {
     let detected = detect_installed_presets();
     let effective_before = ConfigManager::load(cwd)?;
-    let mut global = ConfigManager::load_global()?;
-    let (added, already_registered, config_changed) = merge_detected_presets(
-        &mut global.external_agents,
-        &effective_before.external_agents,
-        &detected,
-    );
-    if config_changed {
-        ConfigManager::save_global(&global)?;
-    }
+    let mut registration = None;
+    ConfigManager::update_global(|global| {
+        registration = Some(merge_detected_presets(
+            &mut global.external_agents,
+            &effective_before.external_agents,
+            &detected,
+        ));
+    })?;
+    let (added, already_registered, config_changed) =
+        registration.expect("global config update closure always records registration results");
     let effective_enabled = if config_changed {
         ConfigManager::load(cwd)?.external_agents.enabled()
     } else {
@@ -417,5 +421,28 @@ mod tests {
             Some(&ExternalAgentEntry::default())
         );
         assert!(!global.agents.contains_key("cursor"));
+    }
+
+    #[test]
+    fn registration_merge_preserves_a_newer_global_entry() {
+        let detected = vec![DetectedExternalAgent {
+            name: "cursor".into(),
+            command: PathBuf::from("/bin/cursor-agent"),
+        }];
+        let custom: ExternalAgentEntry = serde_json::from_value(serde_json::json!({
+            "command": "/custom/cursor-agent",
+            "args": ["--custom", "{prompt}"]
+        }))
+        .unwrap();
+        let mut global = ExternalAgentsConfig::default();
+        global.agents.insert("cursor".into(), custom.clone());
+        let effective = ExternalAgentsConfig::default();
+
+        let (added, existing, changed) = merge_detected_presets(&mut global, &effective, &detected);
+
+        assert!(added.is_empty());
+        assert_eq!(existing, vec!["cursor"]);
+        assert!(!changed);
+        assert_eq!(global.agents.get("cursor"), Some(&custom));
     }
 }

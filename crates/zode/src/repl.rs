@@ -558,14 +558,15 @@ fn toggle_plugin(id: &str) -> Result<bool, zode_core::CoreError> {
             .set_enabled(name, !currently)
             .map(|record| record.enabled);
     }
-    let mut cfg = ConfigManager::load_global()?;
-    let was_disabled = cfg.plugins.disabled.iter().any(|d| d == id);
-    if was_disabled {
-        cfg.plugins.disabled.retain(|d| d != id);
-    } else {
-        cfg.plugins.disabled.push(id.to_string());
-    }
-    ConfigManager::save_global(&cfg)?;
+    let mut was_disabled = false;
+    ConfigManager::update_global(|cfg| {
+        was_disabled = cfg.plugins.disabled.iter().any(|d| d == id);
+        if was_disabled {
+            cfg.plugins.disabled.retain(|d| d != id);
+        } else {
+            cfg.plugins.disabled.push(id.to_string());
+        }
+    })?;
     Ok(was_disabled)
 }
 

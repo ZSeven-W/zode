@@ -142,6 +142,9 @@ pub struct DesktopApp {
     /// `attach_endpoint`. `None` until attached (e.g. in tests that never
     /// call it), in which case the spectator panel stays idle.
     browser_session: Option<Arc<zode_core::browser::BrowserSession>>,
+    /// Shared with every loaded `computer_act` wrapper so persisted settings
+    /// changes affect the next authorization without rebuilding engines.
+    computer_app_policy: Option<Arc<zode_core::computer::ComputerAppPolicy>>,
     /// Latest decoded-ready frame handed to the panel's paint call. `None`
     /// before the first frame or once the stream stops.
     browser_frame: Option<browser::BrowserFrameCache>,
@@ -363,6 +366,7 @@ impl DesktopApp {
             terminal_runtime,
             terminal_workspace: None,
             browser_session: None,
+            computer_app_policy: None,
             browser_frame: None,
             browser_frame_seq: 0,
             browser_image_id: 0,
@@ -446,6 +450,13 @@ impl DesktopApp {
     /// drives rather than a second, unrelated Chrome instance.
     pub fn attach_browser_session(&mut self, session: Arc<zode_core::browser::BrowserSession>) {
         self.browser_session = Some(session);
+    }
+
+    pub fn attach_computer_app_policy(
+        &mut self,
+        policy: Arc<zode_core::computer::ComputerAppPolicy>,
+    ) {
+        self.computer_app_policy = Some(policy);
     }
 
     fn sync_composer_busy(&mut self) {

@@ -334,10 +334,10 @@ pub enum AppCommand {
     /// desktop app crate.
     OpenComputerUsePermissionSettings(ComputerPermissionKind),
     /// Toggles the `computer` tool group's config-backed `enabled` flag.
+    /// The desktop process must restart before the tool registry reflects it.
     SetComputerToolEnabled(bool),
-    /// Toggles the config-backed "Any App" blanket allowlist bypass. See
-    /// `zode_core::config::ComputerConfig::any_app` for the current
-    /// (not-yet-gate-enforced) scope of this setting.
+    /// Toggles whether apps outside the `computer_act` allowlist may request
+    /// per-call approval (`true`) or are denied without prompting (`false`).
     SetComputerAnyApp(bool),
     /// Live text buffer for the allowed-apps add row, distinct from the
     /// persisted `allowed_apps` list itself.

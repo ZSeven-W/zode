@@ -36,7 +36,7 @@ use uuid::Uuid;
 use zode_core::approval::{Approval, ApprovalReceiver, ApprovalRequest};
 use zode_core::bg_shells::BgShell;
 use zode_core::commands::parse_slash;
-use zode_core::config::{ConfigManager, ImageMode, ImagesConfig};
+use zode_core::config::{ConfigManager, ImageMode, ImagesConfig, ZodeConfig};
 use zode_core::images::{split_pasted_image_paths, ImageAttachment};
 use zode_core::question::{QuestionReceiver, QuestionRequest};
 use zode_core::run_event::{RunEvent, RunEventContext, RunStatus, TurnOutcome, TurnRecorder};
@@ -79,6 +79,12 @@ use watchdog::{
 };
 
 type SharedTurnRecorder = Arc<std::sync::Mutex<TurnRecorder>>;
+
+fn update_global_config(
+    update: impl FnOnce(&mut ZodeConfig),
+) -> Result<ZodeConfig, zode_core::CoreError> {
+    ConfigManager::update_global(update)
+}
 
 const PROMPT_HISTORY_FILE: &str = "prompt_history.json";
 /// Cap on persisted prompt-history entries PER SESSION. When exceeded, the
@@ -3059,10 +3065,9 @@ impl TuiApp {
 
             ReassembleEffect::Notify(notify) => self.apply_reassemble_notify(tab_idx, notify),
             ReassembleEffect::Orchestration { on, notify } => {
-                if let Ok(mut cfg) = ConfigManager::load_global() {
+                let _ = update_global_config(|cfg| {
                     cfg.autonomous_orchestration = Some(on);
-                    let _ = ConfigManager::save_global(&cfg);
-                }
+                });
                 self.apply_reassemble_notify(tab_idx, notify);
             }
             ReassembleEffect::Plan { on } => {
@@ -3170,14 +3175,11 @@ impl TuiApp {
 
         #[cfg(not(test))]
         {
-            if let Ok(mut cfg) = ConfigManager::load_global() {
-                cfg.set_active_model(id);
-                if let Err(e) = ConfigManager::save_global(&cfg) {
-                    self.toast = Some(Toast::error(format!(
-                        "{}: {e}",
-                        crate::tr("save config failed")
-                    )));
-                }
+            if let Err(e) = update_global_config(|cfg| cfg.set_active_model(id)) {
+                self.toast = Some(Toast::error(format!(
+                    "{}: {e}",
+                    crate::tr("save config failed")
+                )));
             }
         }
     }
@@ -6691,10 +6693,9 @@ impl TuiApp {
         match action {
             SettingsAction::SetTheme(id) => {
                 self.theme = self.theme_store.resolve(Some(&id));
-                if let Ok(mut cfg) = ConfigManager::load_global() {
+                let _ = update_global_config(|cfg| {
                     cfg.theme = Some(id.clone());
-                    let _ = ConfigManager::save_global(&cfg);
-                }
+                });
                 self.toast = Some(Toast::info(format!("{} → {id}", crate::tr("theme"))));
             }
             SettingsAction::SetModel(id) => self.apply_model(&id, agent_tx),
@@ -6794,10 +6795,9 @@ impl TuiApp {
             }
             SettingsAction::SetLanguage(code) => {
                 if zode_core::i18n::set_language_code(&code) {
-                    if let Ok(mut cfg) = ConfigManager::load_global() {
+                    let _ = update_global_config(|cfg| {
                         cfg.language = Some(code.clone());
-                        let _ = ConfigManager::save_global(&cfg);
-                    }
+                    });
                     let name = zode_core::i18n::Lang::from_code(&code)
                         .map(|l| l.native_name())
                         .unwrap_or(code.as_str());
@@ -6816,10 +6816,9 @@ impl TuiApp {
                 let applied = self.active_tab().engine.cost.set_currency(&code);
                 let label = self.active_tab().engine.cost.sidebar_label().await;
                 self.active_tab_mut().cost_label = label;
-                if let Ok(mut cfg) = ConfigManager::load_global() {
+                let _ = update_global_config(|cfg| {
                     cfg.currency = Some(applied.to_string());
-                    let _ = ConfigManager::save_global(&cfg);
-                }
+                });
                 self.toast = Some(Toast::info(format!(
                     "{} → {applied}",
                     crate::tr("currency")
@@ -6840,32 +6839,28 @@ impl TuiApp {
             return;
         }
 
-        let mut cfg = match ConfigManager::load_global() {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                self.toast = Some(Toast::error(format!(
-                    "{}: {e}",
-                    crate::tr("load config failed")
-                )));
-                return;
-            }
-        };
         // Group the connected model under its provider in the `providers` map
         // (shared credentials, one entry per provider) and set it active.
         let provider = action.provider.clone();
         let provider_key = action.provider_key.clone();
-        cfg.connect_provider(
-            &action.provider_key,
-            provider.clone(),
-            action.model_override,
-        );
-        if let Err(e) = ConfigManager::save_global(&cfg) {
-            self.toast = Some(Toast::error(format!(
-                "{}: {e}",
-                crate::tr("save config failed")
-            )));
-            return;
-        }
+        let persisted_provider = provider.clone();
+        let persisted_provider_key = provider_key.clone();
+        let cfg = match update_global_config(move |cfg| {
+            cfg.connect_provider(
+                &persisted_provider_key,
+                persisted_provider,
+                action.model_override,
+            );
+        }) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                self.toast = Some(Toast::error(format!(
+                    "{}: {e}",
+                    crate::tr("save config failed")
+                )));
+                return;
+            }
+        };
 
         // Flash the group key the rest of the UI calls this provider (status
         // bar, /vision) — action.name may be a model id when one was typed —
@@ -7107,32 +7102,24 @@ impl TuiApp {
         // reassemble instead of the success toast.
         let package_error = self.apply_plugin_packages(packages);
         let owned: std::collections::HashSet<String> = owned.into_iter().collect();
-        let merged = match ConfigManager::load_global() {
-            Ok(mut cfg) => {
-                let mut next: Vec<String> = cfg
-                    .plugins
-                    .disabled
-                    .iter()
-                    .filter(|id| !owned.contains(id.as_str()))
-                    .cloned()
-                    .collect();
-                next.extend(disabled);
-                next.sort();
-                next.dedup();
-                cfg.plugins.disabled = next.clone();
-                if let Err(e) = ConfigManager::save_global(&cfg) {
-                    self.toast = Some(Toast::error(format!(
-                        "{}: {e}",
-                        crate::tr("save config failed")
-                    )));
-                    return;
-                }
-                next
-            }
+        let merged = match update_global_config(|cfg| {
+            let mut next: Vec<String> = cfg
+                .plugins
+                .disabled
+                .iter()
+                .filter(|id| !owned.contains(id.as_str()))
+                .cloned()
+                .collect();
+            next.extend(disabled);
+            next.sort();
+            next.dedup();
+            cfg.plugins.disabled = next;
+        }) {
+            Ok(cfg) => cfg.plugins.disabled,
             Err(e) => {
                 self.toast = Some(Toast::error(format!(
                     "{}: {e}",
-                    crate::tr("load config failed")
+                    crate::tr("save config failed")
                 )));
                 return;
             }
@@ -11075,17 +11062,15 @@ impl TuiApp {
     }
 
     fn persist_show_thinking(&self, value: bool) {
-        if let Ok(mut cfg) = ConfigManager::load_global() {
+        let _ = update_global_config(|cfg| {
             cfg.show_thinking = Some(value);
-            let _ = ConfigManager::save_global(&cfg);
-        }
+        });
     }
 
     fn persist_show_tool_details(&self, value: bool) {
-        if let Ok(mut cfg) = ConfigManager::load_global() {
+        let _ = update_global_config(|cfg| {
             cfg.show_tool_details = Some(value);
-            let _ = ConfigManager::save_global(&cfg);
-        }
+        });
     }
 
     /// Run a direct `/op <tool>` MCP call OFF the event loop. Even a "quick"
@@ -11450,10 +11435,9 @@ impl TuiApp {
         }
         if self.theme_store.contains(args) {
             self.theme = self.theme_store.resolve(Some(args));
-            if let Ok(mut cfg) = ConfigManager::load_global() {
+            let _ = update_global_config(|cfg| {
                 cfg.theme = Some(args.to_string());
-                let _ = ConfigManager::save_global(&cfg);
-            }
+            });
             self.active_tab_mut()
                 .chat
                 .push_system(&format!("{} → {args}", crate::tr("theme")));
@@ -11569,21 +11553,14 @@ impl TuiApp {
     /// false (after toasting) on an IO error. Shared by `/vision` and the vision
     /// provider picker.
     fn persist_images_config(&mut self, images: ImagesConfig) -> bool {
-        match ConfigManager::load_global() {
-            Ok(mut cfg) => {
-                cfg.images = images.clone();
-                if let Err(e) = ConfigManager::save_global(&cfg) {
-                    self.toast = Some(Toast::error(format!(
-                        "{}: {e}",
-                        crate::tr("save config failed")
-                    )));
-                    return false;
-                }
-            }
+        match update_global_config(|cfg| {
+            cfg.images = images.clone();
+        }) {
+            Ok(_) => {}
             Err(e) => {
                 self.toast = Some(Toast::error(format!(
                     "{}: {e}",
-                    crate::tr("load config failed")
+                    crate::tr("save config failed")
                 )));
                 return false;
             }

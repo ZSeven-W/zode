@@ -7,6 +7,7 @@ use zode_app_model::{
 };
 use zode_app_ui::{ImeEvent, KeyEvent, WidgetId, PROVIDER_API_KEY_INPUT_ID};
 use zode_core::config::{ConfigManager, ModelOverride, ProviderConfig, ProviderKind, ZodeConfig};
+use zode_core::CoreError;
 
 use super::provider_input::{ProviderInputController, ProviderInputOutcome};
 
@@ -315,56 +316,58 @@ impl ProviderModelsController {
 
     fn persist_provider(&self, draft: &ProviderDraft) -> Result<ProviderSummary, String> {
         let config_dir = self.config_dir()?;
-        let mut config = ConfigManager::load_global_in(config_dir)
-            .map_err(|error| format!("读取 Provider 配置失败：{error}"))?;
-        config.normalize_legacy();
         let original_id = self.original_provider_id.as_deref();
-        if original_id != Some(draft.provider_id.as_str())
-            && config.providers.contains_key(&draft.provider_id)
-        {
-            return Err("Provider ID 已存在，请换一个名称".into());
-        }
-        ensure_models_are_unambiguous(&config, original_id, draft)?;
+        let config = ConfigManager::update_global_in_checked(config_dir, |config| {
+            config.normalize_legacy();
+            if original_id != Some(draft.provider_id.as_str())
+                && config.providers.contains_key(&draft.provider_id)
+            {
+                return Err(CoreError::Other("Provider ID 已存在，请换一个名称".into()));
+            }
+            ensure_models_are_unambiguous(config, original_id, draft).map_err(CoreError::Other)?;
 
-        let synthetic_id = synthetic_provider_id(&config.provider);
-        let legacy_active = config.providers.is_empty()
-            && original_id == Some(synthetic_id.as_str())
-            && config.provider_has_user_data();
-        let existing = original_id
-            .and_then(|provider_id| config.providers.get(provider_id).cloned())
-            .or_else(|| legacy_active.then(|| config.provider.clone()))
-            .unwrap_or_default();
-        let kind = provider_kind(draft.kind);
-        let kind_changed = existing.kind() != kind;
-        let api_key = (kind != ProviderKind::Ollama)
-            .then(|| {
-                nonempty_secret(self.secret_input_value())
-                    .or_else(|| (!kind_changed).then(|| existing.api_key.clone()).flatten())
-            })
-            .flatten();
-        if kind != ProviderKind::Ollama
-            && api_key.is_none()
-            && !self.environment.configured_for(draft.kind)
-        {
-            return Err(match kind {
-                ProviderKind::Anthropic => {
-                    "请填写 API Key，或先配置 ANTHROPIC_API_KEY 环境变量".into()
-                }
-                ProviderKind::Openai => "请填写 API Key，或先配置 OPENAI_API_KEY 环境变量".into(),
-                ProviderKind::Ollama => unreachable!(),
-            });
-        }
+            let synthetic_id = synthetic_provider_id(&config.provider);
+            let legacy_active = config.providers.is_empty()
+                && original_id == Some(synthetic_id.as_str())
+                && config.provider_has_user_data();
+            let existing = original_id
+                .and_then(|provider_id| config.providers.get(provider_id).cloned())
+                .or_else(|| legacy_active.then(|| config.provider.clone()))
+                .unwrap_or_default();
+            let kind = provider_kind(draft.kind);
+            let kind_changed = existing.kind() != kind;
+            let api_key = (kind != ProviderKind::Ollama)
+                .then(|| {
+                    nonempty_secret(self.secret_input_value())
+                        .or_else(|| (!kind_changed).then(|| existing.api_key.clone()).flatten())
+                })
+                .flatten();
+            if kind != ProviderKind::Ollama
+                && api_key.is_none()
+                && !self.environment.configured_for(draft.kind)
+            {
+                return Err(CoreError::Other(match kind {
+                    ProviderKind::Anthropic => {
+                        "请填写 API Key，或先配置 ANTHROPIC_API_KEY 环境变量".into()
+                    }
+                    ProviderKind::Openai => {
+                        "请填写 API Key，或先配置 OPENAI_API_KEY 环境变量".into()
+                    }
+                    ProviderKind::Ollama => unreachable!(),
+                }));
+            }
 
-        let entry = updated_provider_entry(existing, draft, kind, api_key);
-        replace_provider_entry(&mut config, original_id, draft.provider_id.clone(), entry);
-        config.set_active_model(
-            draft
-                .default_model
-                .as_deref()
-                .expect("the reducer validates a default model before persistence"),
-        );
-        ConfigManager::save_global_in(config_dir, &config)
-            .map_err(|error| format!("保存 Provider 配置失败：{error}"))?;
+            let entry = updated_provider_entry(existing, draft, kind, api_key);
+            replace_provider_entry(config, original_id, draft.provider_id.clone(), entry);
+            config.set_active_model(
+                draft
+                    .default_model
+                    .as_deref()
+                    .expect("the reducer validates a default model before persistence"),
+            );
+            Ok(())
+        })
+        .map_err(|error| format!("保存 Provider 配置失败：{error}"))?;
         self.summaries_from_config(&config)
             .into_iter()
             .find(|summary| summary.provider_id == draft.provider_id)
@@ -373,32 +376,33 @@ impl ProviderModelsController {
 
     fn remove_provider(&self, provider_id: &str) -> Result<(), String> {
         let config_dir = self.config_dir()?;
-        let mut config = ConfigManager::load_global_in(config_dir)
-            .map_err(|error| format!("读取 Provider 配置失败：{error}"))?;
-        config.normalize_legacy();
-        let active_provider = config.active_provider_key().map(ToOwned::to_owned);
-        let removed = config.providers.shift_remove(provider_id).is_some();
-        let removed_legacy = !removed
-            && config.providers.is_empty()
-            && config.provider_has_user_data()
-            && synthetic_provider_id(&config.provider) == provider_id;
-        if !removed && !removed_legacy {
-            return Err("找不到要移除的 Provider".into());
-        }
-
-        if removed_legacy {
-            config.provider = ProviderConfig::default();
-        } else if active_provider.as_deref() == Some(provider_id) {
-            config.provider = ProviderConfig::default();
-            if let Some(next_model) = config.providers.values().find_map(first_model_id) {
-                config.set_active_model(&next_model);
+        ConfigManager::update_global_in_checked(config_dir, |config| {
+            config.normalize_legacy();
+            let active_provider = config.active_provider_key().map(ToOwned::to_owned);
+            let removed = config.providers.shift_remove(provider_id).is_some();
+            let removed_legacy = !removed
+                && config.providers.is_empty()
+                && config.provider_has_user_data()
+                && synthetic_provider_id(&config.provider) == provider_id;
+            if !removed && !removed_legacy {
+                return Err(CoreError::Other("找不到要移除的 Provider".into()));
             }
-        }
-        if config.providers.is_empty() && removed {
-            config.provider = ProviderConfig::default();
-        }
-        ConfigManager::save_global_in(config_dir, &config)
-            .map_err(|error| format!("保存 Provider 配置失败：{error}"))
+
+            if removed_legacy {
+                config.provider = ProviderConfig::default();
+            } else if active_provider.as_deref() == Some(provider_id) {
+                config.provider = ProviderConfig::default();
+                if let Some(next_model) = config.providers.values().find_map(first_model_id) {
+                    config.set_active_model(&next_model);
+                }
+            }
+            if config.providers.is_empty() && removed {
+                config.provider = ProviderConfig::default();
+            }
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|error| format!("保存 Provider 配置失败：{error}"))
     }
 
     fn load_summaries(&self) -> Result<Vec<ProviderSummary>, String> {

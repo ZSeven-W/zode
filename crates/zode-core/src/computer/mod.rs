@@ -10,13 +10,14 @@ pub mod backend;
 pub mod gate;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod manuals;
 pub mod outline;
 pub mod session;
 pub mod tools;
 
 pub use backend::{ActTarget, AppInfo, AppState, ComputerBackend, ComputerError, Screenshot};
-pub use gate::{computer_gated, ComputerGateView};
-pub use session::ComputerSession;
+pub use gate::{computer_gated, ComputerGateView, ComputerPolicyGatedTool};
+pub use session::{AppDecision, ComputerAppPolicy, ComputerSession};
 pub use tools::{ComputerActTool, ComputerReadTool, ComputerToolDeps};
 
 use async_trait::async_trait;

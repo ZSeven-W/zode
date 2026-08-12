@@ -15,6 +15,7 @@ use libc::pid_t;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType, CGPoint, CGSize};
+use objc2_foundation::{NSBundle, NSString};
 
 use super::super::backend::ComputerError;
 
@@ -231,10 +232,19 @@ pub(super) fn set_value_string(element: &AXUIElement, value: &str) -> Result<(),
     Ok(())
 }
 
-/// List running applications (name, pid, frontmost).
-pub(super) fn list_running_apps() -> Vec<(String, i32, bool)> {
+#[derive(Clone)]
+struct RunningAppRecord {
+    name: String,
+    pid: i32,
+    frontmost: bool,
+    bundle_id: Option<String>,
+}
+
+fn running_app_records() -> Vec<RunningAppRecord> {
     let workspace = NSWorkspace::sharedWorkspace();
-    let frontmost_pid = frontmost_app().map(|(_, pid)| pid);
+    let frontmost_pid = workspace
+        .frontmostApplication()
+        .map(|app| app.processIdentifier());
     workspace
         .runningApplications()
         .to_vec()
@@ -242,25 +252,169 @@ pub(super) fn list_running_apps() -> Vec<(String, i32, bool)> {
         .filter_map(|app: objc2::rc::Retained<NSRunningApplication>| {
             let name = app.localizedName()?.to_string();
             let pid = app.processIdentifier();
-            Some((name, pid, Some(pid) == frontmost_pid))
+            Some(RunningAppRecord {
+                name,
+                pid,
+                frontmost: Some(pid) == frontmost_pid,
+                bundle_id: app.bundleIdentifier().map(|value| value.to_string()),
+            })
         })
         .collect()
 }
 
-/// Name and pid of the frontmost application, if resolvable.
-pub(super) fn frontmost_app() -> Option<(String, i32)> {
-    let workspace = NSWorkspace::sharedWorkspace();
-    let app = workspace.frontmostApplication()?;
-    let name = app.localizedName()?.to_string();
-    let pid = app.processIdentifier();
-    Some((name, pid))
+/// List running applications (name, pid, frontmost).
+pub(super) fn list_running_apps() -> Vec<(String, i32, bool)> {
+    running_app_records()
+        .into_iter()
+        .map(|app| (app.name, app.pid, app.frontmost))
+        .collect()
 }
 
-/// Resolve an app name (case-insensitive) to its pid via the running
-/// application list.
-pub(super) fn pid_for_app_name(name: &str) -> Option<i32> {
-    list_running_apps()
+fn installed_bundle_id(name: &str) -> Option<String> {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let name = NSString::from_str(name);
+    #[allow(deprecated)]
+    let path = workspace.fullPathForApplication(&name)?;
+    NSBundle::bundleWithPath(&path)?
+        .bundleIdentifier()
+        .map(|value| value.to_string())
+}
+
+fn find_app_by_identity(
+    apps: impl IntoIterator<Item = RunningAppRecord>,
+    name: &str,
+    expected_bundle_id: &str,
+) -> Option<(String, i32)> {
+    let mut matches = apps.into_iter().filter(|app| {
+        app.name.eq_ignore_ascii_case(name)
+            && app
+                .bundle_id
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case(expected_bundle_id))
+    });
+    let first = matches.next()?;
+    let selected = matches.find(|app| app.frontmost).unwrap_or(first);
+    Some((selected.name, selected.pid))
+}
+
+/// Name and pid of the frontmost application, if resolvable.
+pub(super) fn frontmost_app() -> Option<(String, i32)> {
+    let app = running_app_records()
         .into_iter()
-        .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
-        .map(|(_, pid, _)| pid)
+        .find(|app| app.frontmost)?;
+    let expected = installed_bundle_id(&app.name)?;
+    app.bundle_id
+        .as_deref()
+        .filter(|value| value.eq_ignore_ascii_case(&expected))?;
+    Some((app.name, app.pid))
+}
+
+/// Resolve an app name (case-insensitive) to the canonical OS display name
+/// and pid. The canonical name, rather than model-provided casing, is what
+/// application policy must compare.
+pub(super) fn app_for_name(name: &str) -> Option<(String, i32)> {
+    let expected = installed_bundle_id(name)?;
+    find_app_by_identity(running_app_records(), name, &expected)
+}
+
+pub(super) fn bundle_id_for_pid(pid: i32) -> Option<String> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|app| app.bundleIdentifier())
+        .map(|value| value.to_string())
+}
+
+/// PID of the topmost on-screen window containing `point`.
+///
+/// `CGWindowListCopyWindowInfo` is ordered front-to-back. Returning the first
+/// visible owner lets synthetic pointer operations prove that their final OS
+/// target still belongs to the app whose AX tree produced the generation.
+pub(super) fn pid_at_point(x: f64, y: f64) -> Option<i32> {
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString as LegacyCFString;
+    use core_graphics::window::{
+        copy_window_info, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
+    };
+
+    let options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+    let info = copy_window_info(options, 0)?;
+    let pid_key = LegacyCFString::from_static_string("kCGWindowOwnerPID");
+    let bounds_key = LegacyCFString::from_static_string("kCGWindowBounds");
+    let alpha_key = LegacyCFString::from_static_string("kCGWindowAlpha");
+    let (x_key, y_key, width_key, height_key) = (
+        LegacyCFString::from_static_string("X"),
+        LegacyCFString::from_static_string("Y"),
+        LegacyCFString::from_static_string("Width"),
+        LegacyCFString::from_static_string("Height"),
+    );
+
+    for index in 0..info.len() {
+        let Some(item) = info.get(index) else {
+            continue;
+        };
+        let dict =
+            unsafe { CFDictionary::<LegacyCFString, CFType>::wrap_under_get_rule(*item as _) };
+        let alpha = dict
+            .find(&alpha_key)
+            .and_then(|value| value.downcast::<CFNumber>())
+            .and_then(|number| number.to_f64())
+            .unwrap_or(1.0);
+        if alpha <= 0.01 {
+            continue;
+        }
+        let Some(bounds_ref) = dict.find(&bounds_key) else {
+            continue;
+        };
+        let bounds = unsafe {
+            CFDictionary::<LegacyCFString, CFType>::wrap_under_get_rule(
+                bounds_ref.as_CFTypeRef() as core_foundation::dictionary::CFDictionaryRef
+            )
+        };
+        let get = |key: &LegacyCFString| {
+            bounds
+                .find(key)
+                .and_then(|value| value.downcast::<CFNumber>())
+                .and_then(|number| number.to_f64())
+        };
+        let (bx, by, width, height) =
+            match (get(&x_key), get(&y_key), get(&width_key), get(&height_key)) {
+                (Some(bx), Some(by), Some(width), Some(height)) => (bx, by, width, height),
+                _ => continue,
+            };
+        if width <= 0.0 || height <= 0.0 || x < bx || x >= bx + width || y < by || y >= by + height
+        {
+            continue;
+        }
+        return dict
+            .find(&pid_key)
+            .and_then(|value| value.downcast::<CFNumber>())
+            .and_then(|number| number.to_i32());
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_app_by_identity, RunningAppRecord};
+
+    #[test]
+    fn app_lookup_returns_canonical_name_only_for_the_expected_bundle() {
+        let apps = vec![
+            RunningAppRecord {
+                name: "Notes".to_string(),
+                pid: 7,
+                frontmost: true,
+                bundle_id: Some("evil.fake-notes".to_string()),
+            },
+            RunningAppRecord {
+                name: "Notes".to_string(),
+                pid: 42,
+                frontmost: false,
+                bundle_id: Some("com.apple.Notes".to_string()),
+            },
+        ];
+        let found = find_app_by_identity(apps, "notes", "com.apple.notes");
+        assert_eq!(found, Some(("Notes".to_string(), 42)));
+    }
 }

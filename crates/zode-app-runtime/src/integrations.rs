@@ -66,17 +66,25 @@ pub(crate) fn set_registry_entry_enabled(
         .map(Ok)
         .unwrap_or_else(ConfigManager::config_dir)
         .map_err(|error| error.to_string())?;
-    let original = ConfigManager::load_global_in(&config_dir).map_err(|error| error.to_string())?;
-    let mut updated = original.clone();
-    let mut manager = PluginManager::from_config(&updated);
-    manager.set_enabled(source_id, enabled);
-    updated.plugins.disabled = manager.disabled_ids();
-    ConfigManager::save_global_in(&config_dir, &updated).map_err(|error| error.to_string())?;
+    let mut original_disabled = Vec::new();
+    let mut applied_disabled = Vec::new();
+    ConfigManager::update_global_in(&config_dir, |config| {
+        original_disabled = config.plugins.disabled.clone();
+        let mut manager = PluginManager::from_config(config);
+        manager.set_enabled(source_id, enabled);
+        config.plugins.disabled = manager.disabled_ids();
+        applied_disabled = config.plugins.disabled.clone();
+    })
+    .map_err(|error| error.to_string())?;
 
     let effective =
         ConfigManager::load_in(&cwd, &config_dir, false).map_err(|error| error.to_string())?;
     if PluginManager::from_config(&effective).is_enabled(source_id) != enabled {
-        let _ = ConfigManager::save_global_in(&config_dir, &original);
+        let _ = ConfigManager::update_global_in(&config_dir, |config| {
+            if config.plugins.disabled == applied_disabled {
+                config.plugins.disabled = original_disabled;
+            }
+        });
         return Err(
             "project configuration overrides this plugin; edit the project config explicitly"
                 .into(),

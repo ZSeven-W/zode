@@ -996,6 +996,7 @@ impl ZodeEngine {
             false,
             browser,
             None,
+            crate::computer::ComputerAppPolicy::from_config(&cfg.computer),
             CarryState::default(),
             tool_filter,
             mcp_config,
@@ -1038,6 +1039,7 @@ impl ZodeEngine {
             false,
             browser,
             None,
+            crate::computer::ComputerAppPolicy::from_config(&cfg.computer),
             carry,
             None,
             None,
@@ -1059,6 +1061,7 @@ impl ZodeEngine {
         read_only_tools: bool,
         browser: Option<Arc<BrowserSession>>,
         browser_target_override: Option<BrowserTarget>,
+        computer_app_policy: Arc<crate::computer::ComputerAppPolicy>,
         carry: CarryState,
         tool_filter: Option<&crate::tool_filter::ToolFilter>,
         explicit_mcp: Option<agent::mcp::McpConfig>,
@@ -1083,10 +1086,13 @@ impl ZodeEngine {
         // directly to OS APIs in-process), so it rides `CarryState` like
         // `cost`/`history` rather than a template-level parameter like
         // `browser`.
-        let computer_session = carry
-            .computer
-            .clone()
-            .unwrap_or_else(|| ComputerSession::new(crate::computer::default_backend()));
+        let computer_session = carry.computer.clone().unwrap_or_else(|| {
+            ComputerSession::with_policy(
+                crate::computer::default_backend(),
+                computer_app_policy.clone(),
+            )
+        });
+        computer_session.set_policy(computer_app_policy);
         let active_provider_key = selected_provider_key.or_else(|| cfg.active_provider_key());
         let provider_cfg =
             resolve_provider_capabilities(&cfg.provider, active_provider_key, cached_catalog());
@@ -1390,9 +1396,13 @@ impl ZodeEngine {
             let shots_dir = crate::config::ConfigManager::config_dir()
                 .unwrap_or_else(|_| PathBuf::from(".zode"))
                 .join("screenshots");
+            let manuals_dir = crate::config::ConfigManager::config_dir()
+                .unwrap_or_else(|_| PathBuf::from(".zode"))
+                .join(crate::computer::manuals::MANUALS_DIR_NAME);
             let deps = ComputerToolDeps {
                 session: computer_session.clone(),
                 shots_dir,
+                manuals_dir,
             };
             base.register(Arc::new(ComputerReadTool::new(deps.clone())));
             base.register(crate::computer::computer_gated(
@@ -2977,6 +2987,9 @@ pub enum ToolAccessMode {
 #[derive(Clone)]
 pub struct EngineTemplate {
     cfg: ZodeConfig,
+    /// Live computer-use app policy shared across tabs and engine rebuilds.
+    /// Settings replace its contents in place instead of reassembling engines.
+    computer_app_policy: Arc<crate::computer::ComputerAppPolicy>,
     /// Exact named-provider selection. The resolved active `ProviderConfig`
     /// alone cannot recover this when two groups expose the same model through
     /// otherwise identical endpoint settings.
@@ -3028,8 +3041,10 @@ impl EngineTemplate {
         crate::evolution::EvolutionHarness::init_from_config(&cfg);
         let browser = BrowserSession::new(cfg.browser.clone(), Arc::new(ManagedFactory));
         let selected_provider_key = cfg.active_provider_key().map(str::to_string);
+        let computer_app_policy = crate::computer::ComputerAppPolicy::from_config(&cfg.computer);
         Self {
             cfg,
+            computer_app_policy,
             selected_provider_key,
             cwd,
             queue,
@@ -3067,6 +3082,8 @@ impl EngineTemplate {
     /// later, preserving its runtime queues, sandbox, date, and mode flags.
     pub fn with_config(&self, cfg: ZodeConfig) -> Self {
         let mut template = self.clone();
+        template.computer_app_policy =
+            crate::computer::ComputerAppPolicy::from_config(&cfg.computer);
         template.browser = BrowserSession::new(cfg.browser.clone(), Arc::new(ManagedFactory));
         // `with_config` has no explicit provider-key argument. Preserve the
         // current exact selection while it still owns the replacement config's
@@ -3089,6 +3106,10 @@ impl EngineTemplate {
             .or_else(|| cfg.active_provider_key().map(str::to_string));
         template.cfg = cfg;
         template
+    }
+
+    pub fn computer_app_policy(&self) -> Arc<crate::computer::ComputerAppPolicy> {
+        self.computer_app_policy.clone()
     }
 
     /// Assemble a fresh engine using the template's default cwd and no source
@@ -3158,6 +3179,7 @@ impl EngineTemplate {
             self.read_only_tools,
             Some(self.browser.clone()),
             self.browser_target_override.clone(),
+            self.computer_app_policy.clone(),
             carry,
             self.tool_filter.as_ref(),
             None,
@@ -4379,6 +4401,36 @@ mod tests {
         assert_eq!(
             template.model_ids(),
             vec!["MiniMax-M1".to_string(), "deepseek-chat".to_string()]
+        );
+    }
+
+    #[test]
+    fn template_rebuilds_keep_the_live_computer_policy_handle() {
+        let template = EngineTemplate::new(
+            test_cfg(),
+            std::path::PathBuf::from("/tmp/zode"),
+            None,
+            false,
+            None,
+            "2026-06-14".into(),
+        );
+        let rebuilt = template.with_model("MiniMax-M1".into());
+        let policy = template.computer_app_policy();
+        assert!(Arc::ptr_eq(&policy, &rebuilt.computer_app_policy()));
+
+        policy.replace(&crate::config::ComputerConfig {
+            allowed_apps: vec!["Notes".into()],
+            any_app: Some(false),
+            policy_revision: 1,
+            ..Default::default()
+        });
+        assert_eq!(
+            rebuilt.computer_app_policy().decision("Notes"),
+            crate::computer::AppDecision::Allowed
+        );
+        assert_eq!(
+            rebuilt.computer_app_policy().decision("Finder"),
+            crate::computer::AppDecision::Denied
         );
     }
 

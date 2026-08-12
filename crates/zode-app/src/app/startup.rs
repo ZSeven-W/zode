@@ -42,6 +42,7 @@ fn run_demo_with_session(session_id: Option<String>) -> Result<(), Box<dyn std::
     };
     let endpoint: Arc<dyn AgentEndpoint> = runtime.endpoint();
     let browser_session = runtime.browser_session();
+    let computer_app_policy = runtime.computer_app_policy();
     let mut state = tokio_runtime.block_on(load_initial_state(
         endpoint.as_ref(),
         runtime.capabilities().clone(),
@@ -73,6 +74,7 @@ fn run_demo_with_session(session_id: Option<String>) -> Result<(), Box<dyn std::
     let _guard = tokio_runtime.enter();
     app.attach_endpoint(endpoint);
     app.attach_browser_session(browser_session);
+    app.attach_computer_app_policy(computer_app_policy);
     event_loop.run_app(&mut app)?;
     Ok(())
 }

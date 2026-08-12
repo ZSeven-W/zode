@@ -453,11 +453,9 @@ pub enum ComputerPermissionKind {
 }
 
 /// Live, truthful snapshot backing `SettingsCategory::ComputerUse`: TCC
-/// grant state plus the config-backed tool-group toggle and allowlist.
-/// Enforcing the allowlist in the approval gate is a follow-up (see
-/// `zode_core::config::ComputerConfig::any_app`'s doc comment) - this
-/// snapshot only reads/writes the config, it does not imply the gate
-/// consults it yet.
+/// grant state plus the config-backed tool-group toggle and `computer_act`
+/// application policy. The app crate publishes saved policy changes to the
+/// live runtime; this model remains backend-agnostic.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ComputerUseSnapshot {
     pub accessibility: ComputerPermissionState,

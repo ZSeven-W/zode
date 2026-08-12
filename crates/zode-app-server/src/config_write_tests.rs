@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde_json::json;
 use tempfile::tempdir;
 use zode_app_server_protocol::rpc::INVALID_PARAMS;
-use zode_core::config::ZodeConfig;
+use zode_core::config::{ConfigManager, ZodeConfig};
 
 use crate::config_write::{merge_patch, persist_patch, CONFIG_KEYS};
 
@@ -124,4 +124,37 @@ fn persist_patch_preserves_unknown_file_keys() {
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(saved["futureKey"], json!({"keep": true}));
     assert_eq!(saved["theme"], "dark");
+}
+
+#[test]
+fn persist_patch_and_typed_update_preserve_each_others_fields() {
+    let dir = tempdir().unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+
+    let patch_dir = dir.path().to_path_buf();
+    let patch_barrier = barrier.clone();
+    let patcher = std::thread::spawn(move || {
+        patch_barrier.wait();
+        persist_patch(&patch_dir, &json!({"theme": "dark"})).unwrap();
+    });
+
+    let typed_dir = dir.path().to_path_buf();
+    let typed_barrier = barrier.clone();
+    let typed = std::thread::spawn(move || {
+        typed_barrier.wait();
+        ConfigManager::update_global_in(&typed_dir, |config| {
+            config.currency = Some("EUR".into());
+        })
+        .unwrap();
+    });
+
+    barrier.wait();
+    patcher.join().unwrap();
+    typed.join().unwrap();
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ConfigManager::global_path_in(dir.path())).unwrap())
+            .unwrap();
+    assert_eq!(saved["theme"], "dark");
+    assert_eq!(saved["currency"], "EUR");
 }
