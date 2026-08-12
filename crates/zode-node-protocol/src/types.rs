@@ -354,6 +354,12 @@ pub enum AgentCommandKind {
     Approve {
         approval_id: String,
         decision: ApprovalDecision,
+        /// Site-scope choice accompanying the decision: `Some(Site)`
+        /// narrows an `AllowAlways` to the origin the request named.
+        /// `None` keeps the historical behavior and parses commands
+        /// from clients that predate scoped approvals.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<ApprovalScopeChoice>,
     },
     RevokeProjectPermission {
         workspace_uri: WorkspaceUri,
@@ -423,6 +429,16 @@ pub enum ApprovalDecision {
     AllowOnce,
     AllowAlways,
     Deny,
+}
+
+/// Scope an approval decision applies to. `Global` is the historical
+/// meaning of `AllowAlways`; `Site` narrows the grant to the single
+/// origin the request named (browser site-scoped authorization).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalScopeChoice {
+    Global,
+    Site,
 }
 
 /// User-provided content for starting or steering a turn.
@@ -804,6 +820,16 @@ pub enum AgentEventKind {
         approval_id: String,
         tool: String,
         summary: String,
+        /// Site-scoping options the gate offered for this request:
+        /// `["global"]`, or `["global", "site"]` when a resolvable
+        /// origin backs the call. Absent in events from hosts that
+        /// predate site-scoped approvals.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope_options: Option<Vec<String>>,
+        /// The page origin the request was authorized against, when one
+        /// was resolvable (display only). Absent in old events.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
     },
     /// A `Task`-spawned sub-agent changed state (started, made progress, or
     /// reached a terminal status). Kept independent from `ToolStarted`/

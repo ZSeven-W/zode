@@ -216,18 +216,30 @@ pub(super) fn append_transcript_nodes(
                 control.toggled = Some(Toggled::from(expanded));
                 nodes.push(control);
             }
-            TranscriptItem::Approval { id, tool } => {
+            TranscriptItem::Approval {
+                id,
+                tool,
+                scope_options,
+                origin,
+            } => {
+                let group_name = match origin {
+                    Some(origin) => format!("需要批准：{tool}（{origin}）"),
+                    None => format!("需要批准：{tool}"),
+                };
                 nodes.push(node(
                     ThreadTranscript::semantic_widget_id(session, item_layout.index, item),
                     item_layout.visible_rect,
                     Role::Group,
-                    &format!("需要批准：{tool}"),
+                    &group_name,
                     None,
                     Vec::new(),
                     None,
                     CursorHint::Default,
                 ));
-                for button in ApprovalCard::button_layout(item_layout.rect) {
+                let site_option = scope_options
+                    .as_ref()
+                    .is_some_and(|options| options.iter().any(|o| o == "site"));
+                for button in ApprovalCard::button_layout(item_layout.rect, site_option) {
                     let Some(visible_button) =
                         ThreadTranscript::clip_to_viewport(button.rect, layout.transcript)
                     else {

@@ -20,17 +20,26 @@ fn tool(id: &str, name: &str, status: ToolStatus) -> ToolCall {
 
 #[test]
 fn approval_actions_map_to_the_three_protocol_decisions() {
+    // `decision` now returns (decision, scope); the three historical
+    // actions carry no scope.
     assert_eq!(
         ApprovalCard::decision(ApprovalAction::AllowOnce),
-        ApprovalDecision::AllowOnce,
+        (ApprovalDecision::AllowOnce, None),
     );
     assert_eq!(
         ApprovalCard::decision(ApprovalAction::AllowAlways),
-        ApprovalDecision::AllowAlways,
+        (ApprovalDecision::AllowAlways, None),
     );
     assert_eq!(
         ApprovalCard::decision(ApprovalAction::Deny),
-        ApprovalDecision::Deny,
+        (ApprovalDecision::Deny, None),
+    );
+    assert_eq!(
+        ApprovalCard::decision(ApprovalAction::AllowAlwaysForSite),
+        (
+            ApprovalDecision::AllowAlways,
+            Some(zode_node_protocol::ApprovalScopeChoice::Site),
+        ),
     );
 }
 
@@ -139,8 +148,15 @@ fn card_controls_share_their_visual_centerline() {
     let theme = ZodeTheme::light();
     let mut painter = TextCapture::default();
     let approval_rect = Rect::xywh(0.0, 0.0, 260.0, 64.0);
-    ApprovalCard::paint(&mut painter, approval_rect, "write_file", &theme);
-    for button in ApprovalCard::button_layout(approval_rect) {
+    ApprovalCard::paint(
+        &mut painter,
+        approval_rect,
+        "write_file",
+        None,
+        false,
+        &theme,
+    );
+    for button in ApprovalCard::button_layout(approval_rect, false) {
         assert_close(
             painter.center_y(button.label),
             button.rect.origin.y + button.rect.size.y / 2.0,

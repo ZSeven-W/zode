@@ -1,5 +1,6 @@
 use zode_node_protocol::{
-    ApprovalDecision, ApprovalMode, SandboxMode, SessionLocator, UserContent, WorkspaceUri,
+    ApprovalDecision, ApprovalMode, ApprovalScopeChoice, SandboxMode, SessionLocator, UserContent,
+    WorkspaceUri,
 };
 
 use crate::{
@@ -292,6 +293,9 @@ pub enum AppCommand {
     Approve {
         id: String,
         decision: ApprovalDecision,
+        /// Site-scope choice: `Some(ApprovalScopeChoice::Site)` narrows
+        /// an always-allow to the origin named in the approval request.
+        scope: Option<ApprovalScopeChoice>,
     },
     SetModel(String),
     /// Reload provider credentials and model groups after the desktop settings

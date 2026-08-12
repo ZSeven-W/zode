@@ -4,9 +4,9 @@ use tokio::sync::mpsc;
 use winit::event_loop::EventLoopProxy;
 use zode_app_model::{AppCommand, TranscriptItem, TranscriptState, ZodeAppState};
 use zode_node_protocol::{
-    AgentCommand, AgentCommandKind, AgentEndpoint, AgentQuery, AgentSnapshot, EndpointErrorKind,
-    RuntimeOptions, SessionLocator, ThreadStatus, ThreadSummary, TurnId, UserContent, WorkspaceUri,
-    PROTOCOL_VERSION,
+    AgentCommand, AgentCommandKind, AgentEndpoint, AgentQuery, AgentSnapshot, ApprovalScopeChoice,
+    EndpointErrorKind, RuntimeOptions, SessionLocator, ThreadStatus, ThreadSummary, TurnId,
+    UserContent, WorkspaceUri, PROTOCOL_VERSION,
 };
 
 use crate::command_projection::project_global_error;
@@ -351,20 +351,33 @@ pub fn prepare_dispatch(
                 Completion::None,
             )
         }
-        AppCommand::Approve { id, decision } => {
+        AppCommand::Approve {
+            id,
+            decision,
+            scope,
+        } => {
             let session = state
                 .approvals
                 .get(&id)
                 .cloned()
                 .ok_or_else(|| "the approval is no longer pending".to_owned())?;
             let turn_id = state.active_turns.get(&session).copied();
-            let decision = approval::scoped_decision(state, &session, decision);
+            // The projectless downgrade exists because a global
+            // AllowAlways persists into project permissions; a
+            // site-scoped always persists only in the core site-auth
+            // store (browser-site-auth.json), so it is never downgraded.
+            let decision = if scope == Some(ApprovalScopeChoice::Site) {
+                decision
+            } else {
+                approval::scoped_decision(state, &session, decision)
+            };
             (
                 session,
                 turn_id,
                 AgentCommandKind::Approve {
                     approval_id: id.clone(),
                     decision,
+                    scope,
                 },
                 Completion::Approval { approval_id: id },
             )

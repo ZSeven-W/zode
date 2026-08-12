@@ -8,12 +8,12 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use zode_core::approval::{Approval, ApprovalReceiver, ApprovalRequest};
 use zode_core::bootstrap::ResolvedBootstrap;
-use zode_core::browser::BrowserSession;
+use zode_core::browser::{AlwaysScope, BrowserSession, SiteAuthStore};
 use zode_core::question::QuestionReceiver;
 use zode_node_protocol::{
     AgentCommand, AgentCommandKind, AgentEventKind, AgentQuery, AgentSnapshot, ApprovalDecision,
-    CapabilityManifest, EndpointError, EndpointErrorKind, NodeCapability, NodeId, SessionLocator,
-    TurnId,
+    ApprovalScopeChoice, CapabilityManifest, EndpointError, EndpointErrorKind, NodeCapability,
+    NodeId, SessionLocator, TurnId,
 };
 
 use crate::{
@@ -97,11 +97,13 @@ impl LocalAppRuntime {
         let engine = Arc::new(EngineBackend::new(node_id, driver));
         let active = Arc::new(Mutex::new(HashMap::new()));
         let approvals = Arc::new(Mutex::new(HashMap::new()));
+        let site_auth = browser.site_auth();
         let backend = Arc::new(LocalRuntimeBackend {
             engine,
             capabilities: capabilities.clone(),
             active: active.clone(),
             approvals: approvals.clone(),
+            site_auth: site_auth.clone(),
         });
         spawn_approval_pump(bootstrap.approval_rx, active, approvals);
         spawn_question_dismissal_pump(bootstrap.question_rx);
@@ -150,6 +152,11 @@ struct LocalRuntimeBackend {
     capabilities: CapabilityManifest,
     active: Arc<Mutex<HashMap<String, ActiveRoute>>>,
     approvals: Arc<Mutex<HashMap<String, PendingApproval>>>,
+    /// Browser site-authorization store (browser-site-auth.json).
+    /// Site-scoped approvals announce their scope choice here before
+    /// answering, so the core `SiteScopedGate` persists the per-origin
+    /// grant instead of setting the tool's global flag.
+    site_auth: Arc<SiteAuthStore>,
 }
 
 #[async_trait]
@@ -175,9 +182,10 @@ impl NodeBackend for LocalRuntimeBackend {
             AgentCommandKind::Approve {
                 approval_id,
                 decision,
+                scope,
             } => {
                 return self
-                    .resolve_approval(&command.session, approval_id, *decision)
+                    .resolve_approval(&command.session, approval_id, *decision, *scope)
                     .await;
             }
             AgentCommandKind::InterruptTurn => self.deny_pending(&command.session),
@@ -205,7 +213,17 @@ impl LocalRuntimeBackend {
         session: &SessionLocator,
         approval_id: &str,
         decision: ApprovalDecision,
+        scope: Option<ApprovalScopeChoice>,
     ) -> Result<(), EndpointError> {
+        // A site-scoped always-allow announces the choice to the core
+        // store BEFORE responding: `SiteScopedGate` picks it up via
+        // `take_scope` and persists the per-origin grant
+        // (browser-site-auth.json, 0600) while keeping the tool's
+        // global always flag off. Any other decision/scope combo
+        // behaves exactly as before.
+        if decision == ApprovalDecision::AllowAlways && scope == Some(ApprovalScopeChoice::Site) {
+            return resolve_site_scope(&self.approvals, &self.site_auth, approval_id, session);
+        }
         let tool = pending_tool(&self.approvals, approval_id, session)?;
         let (approval, partial_success_message) = match decision {
             ApprovalDecision::AllowOnce => (Approval::AllowOnce, None),
@@ -288,11 +306,59 @@ fn take_pending(
         .expect("approval was revalidated before removal"))
 }
 
+/// Resolves a site-scoped always-allow: announces the choice to the core
+/// store (keyed by the gate's `_scope_request` id, which the request
+/// input carries) and answers `AllowAlways`. The core `SiteScopedGate`
+/// then persists a per-origin grant and downgrades to `AllowOnce` for
+/// this call, so the tool's global always flag stays off. Fails closed
+/// (denies) when the request id is missing - a site answer that cannot
+/// be scoped must never fall back to a global grant.
+fn resolve_site_scope(
+    approvals: &Arc<Mutex<HashMap<String, PendingApproval>>>,
+    site_auth: &Arc<SiteAuthStore>,
+    approval_id: &str,
+    session: &SessionLocator,
+) -> Result<(), EndpointError> {
+    let pending = take_pending(approvals, approval_id, session)?;
+    let Some(request_id) = pending
+        .request
+        .input
+        .get("_scope_request")
+        .and_then(serde_json::Value::as_u64)
+    else {
+        return respond_pending(pending, Approval::Deny);
+    };
+    site_auth.choose_scope(request_id, AlwaysScope::Site);
+    respond_pending(pending, Approval::AllowAlways)
+}
+
 fn respond_pending(pending: PendingApproval, approval: Approval) -> Result<(), EndpointError> {
     pending
         .request
         .respond(approval)
         .map_err(|_| request_expired("approval requester is no longer available"))
+}
+
+/// Extracts the gate-injected site-scope context from an approval
+/// request input (`_scope_options`, `_origin`), for the
+/// `ApprovalRequested` event. `None`/empty values collapse to `None` so
+/// the event shape matches pre-scope hosts for ordinary requests.
+fn approval_scope_context(input: &serde_json::Value) -> (Option<Vec<String>>, Option<String>) {
+    let scope_options = input
+        .get("_scope_options")
+        .and_then(serde_json::Value::as_array)
+        .map(|options| {
+            options
+                .iter()
+                .filter_map(|option| option.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .filter(|options| !options.is_empty());
+    let origin = input
+        .get("_origin")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    (scope_options, origin)
 }
 
 fn spawn_approval_pump(
@@ -321,6 +387,10 @@ fn spawn_approval_pump(
             );
             let tool = request.tool.clone();
             let summary = request.summary();
+            // The gate's injected context (`_scope_options`, `_origin`)
+            // rides the request input; forward it to the UI so the
+            // approval card can offer the site-scoped action.
+            let (scope_options, origin) = approval_scope_context(&request.input);
             lock(&approvals).insert(
                 approval_id.clone(),
                 PendingApproval {
@@ -338,6 +408,8 @@ fn spawn_approval_pump(
                         approval_id: approval_id.clone(),
                         tool,
                         summary,
+                        scope_options,
+                        origin,
                     },
                 )
                 .await
@@ -479,5 +551,90 @@ mod tests {
                 .kind,
             EndpointErrorKind::RequestExpired
         );
+    }
+
+    #[test]
+    fn approval_scope_context_extracts_gate_injected_fields() {
+        let input = serde_json::json!({
+            "action": "navigate",
+            "_scope_options": ["global", "site"],
+            "_origin": "https://example.test",
+        });
+        let (options, origin) = approval_scope_context(&input);
+        assert_eq!(options, Some(vec!["global".into(), "site".into()]));
+        assert_eq!(origin.as_deref(), Some("https://example.test"));
+
+        // An ordinary request has none of the injected fields.
+        let (options, origin) = approval_scope_context(&serde_json::json!({}));
+        assert_eq!(options, None);
+        assert_eq!(origin, None);
+
+        // Empty or malformed option lists collapse to None.
+        let (options, _) = approval_scope_context(&serde_json::json!({"_scope_options": []}));
+        assert_eq!(options, None);
+        let (options, _) = approval_scope_context(&serde_json::json!({"_scope_options": 7}));
+        assert_eq!(options, None);
+    }
+
+    #[tokio::test]
+    async fn site_scoped_resolution_announces_scope_and_answers_allow_always() {
+        let (queue, mut receiver) = approval_queue();
+        let waiter = tokio::spawn(async move {
+            queue
+                .request(
+                    "browser_act",
+                    &serde_json::json!({
+                        "_scope_request": 7,
+                        "_scope_options": ["global", "site"],
+                    }),
+                    Some("source".into()),
+                )
+                .await
+        });
+        let request = receiver.next().await.unwrap();
+        let session = SessionLocator::new(NodeId::new(), "session");
+        let approvals = Arc::new(Mutex::new(HashMap::from([(
+            "approval-1".into(),
+            PendingApproval {
+                session: session.clone(),
+                tool: "browser_act".into(),
+                request,
+            },
+        )])));
+        let store = SiteAuthStore::in_memory();
+
+        resolve_site_scope(&approvals, &store, "approval-1", &session).unwrap();
+
+        assert_eq!(waiter.await.unwrap(), Approval::AllowAlways);
+        assert_eq!(store.take_scope(7), AlwaysScope::Site);
+        assert!(!lock(&approvals).contains_key("approval-1"));
+    }
+
+    #[tokio::test]
+    async fn site_scoped_resolution_without_a_request_id_fails_closed() {
+        let (queue, mut receiver) = approval_queue();
+        let waiter = tokio::spawn(async move {
+            queue
+                .request("browser_act", &serde_json::json!({}), Some("source".into()))
+                .await
+        });
+        let request = receiver.next().await.unwrap();
+        let session = SessionLocator::new(NodeId::new(), "session");
+        let approvals = Arc::new(Mutex::new(HashMap::from([(
+            "approval-1".into(),
+            PendingApproval {
+                session: session.clone(),
+                tool: "browser_act".into(),
+                request,
+            },
+        )])));
+        let store = SiteAuthStore::in_memory();
+
+        resolve_site_scope(&approvals, &store, "approval-1", &session).unwrap();
+
+        // A site answer that cannot be scoped is denied, never granted
+        // globally; the store sees no choice at all.
+        assert_eq!(waiter.await.unwrap(), Approval::Deny);
+        assert!(store.all_grants().is_empty());
     }
 }

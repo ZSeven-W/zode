@@ -95,6 +95,8 @@ pub fn conversation_artifacts_scene(theme: ThemePreference, viewport_width: u32)
             TranscriptItem::Approval {
                 id: "artifact-push".into(),
                 tool: "git push".into(),
+                scope_options: None,
+                origin: None,
             },
         ],
         true,

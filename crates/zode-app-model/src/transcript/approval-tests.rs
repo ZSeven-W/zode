@@ -8,6 +8,8 @@ fn removing_an_approval_keeps_item_heights_and_turn_boundaries_aligned() {
             TranscriptItem::Approval {
                 id: "approval-1".into(),
                 tool: "shell".into(),
+                scope_options: None,
+                origin: None,
             },
             TranscriptItem::assistant_text("done"),
             TranscriptItem::user_text("second"),

@@ -9,8 +9,8 @@ use zode_app_model::{
     SettingsCategory, ShellRoute, TranscriptItem, TranscriptState,
 };
 use zode_app_ui::{
-    accessibility_tree, ApprovalCard, Composer, EnvironmentPanel, FocusDirection, Insets,
-    InteractionNode, PinnedSummaryMode, RectExt, SettingsPanel, ThreadTranscript, WidgetId,
+    accessibility_tree, ApprovalAction, ApprovalCard, Composer, EnvironmentPanel, FocusDirection,
+    Insets, InteractionNode, PinnedSummaryMode, RectExt, SettingsPanel, ThreadTranscript, WidgetId,
     WorkspaceLayout, WorkspaceSnapshot, ENVIRONMENT_PANEL_ID, HEADER_REVIEW_ID, PANEL_PICKER_ID,
 };
 use zode_node_protocol::{
@@ -604,6 +604,8 @@ fn tool_and_approval_controls_share_visible_geometry_and_emit_commands() {
         TranscriptItem::Approval {
             id: "approval-stable".into(),
             tool: "write_file".into(),
+            scope_options: None,
+            origin: None,
         },
     ];
     transcript.item_heights = vec![72.0, 72.0];
@@ -634,7 +636,7 @@ fn tool_and_approval_controls_share_visible_geometry_and_emit_commands() {
         }),
     );
 
-    let buttons = ApprovalCard::button_layout(rows[1].rect);
+    let buttons = ApprovalCard::button_layout(rows[1].rect, false);
     for button in buttons {
         let node = snapshot
             .nodes
@@ -650,6 +652,48 @@ fn tool_and_approval_controls_share_visible_geometry_and_emit_commands() {
             Some(ApprovalCard::command("approval-stable", button.action)),
         );
     }
+}
+
+#[test]
+fn site_scoped_approval_exposes_the_site_button_and_origin_in_the_group() {
+    let (mut state, session) = transcript_fixture();
+    let transcript = state.transcripts.get_mut(&session).unwrap();
+    transcript.items = vec![TranscriptItem::Approval {
+        id: "approval-site".into(),
+        tool: "browser_act".into(),
+        scope_options: Some(vec!["global".into(), "site".into()]),
+        origin: Some("https://example.test".into()),
+    }];
+    transcript.item_heights = vec![72.0];
+    let snapshot = WorkspaceSnapshot::build(&state, 1221.0, 992.0, Insets::ZERO);
+
+    // The group announces the origin the request was authorized against.
+    let group = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.name.contains("browser_act") && node.name.contains("example.test"))
+        .expect("approval group with origin");
+    assert_eq!(group.role, Role::Group);
+
+    // The site-scoped action is a real, labeled button.
+    let site_button = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.name == "仅本站点允许")
+        .expect("site-scoped button semantic node");
+    assert_eq!(site_button.role, Role::Button);
+    assert!(site_button.actions.contains(&Action::Click));
+    assert_eq!(
+        snapshot.hit_test(rect_center(site_button.rect)),
+        Some(site_button.id)
+    );
+    assert_eq!(
+        ThreadTranscript::command_for_widget(&state, site_button.id),
+        Some(ApprovalCard::command(
+            "approval-site",
+            ApprovalAction::AllowAlwaysForSite
+        )),
+    );
 }
 
 #[test]
@@ -688,6 +732,8 @@ fn partially_visible_transcript_controls_are_clipped_to_the_viewport() {
     transcript.items[0] = TranscriptItem::Approval {
         id: "clipped-approval".into(),
         tool: "write_file".into(),
+        scope_options: None,
+        origin: None,
     };
     transcript.scroll_offset = 60.0;
     let snapshot = WorkspaceSnapshot::build(&state, 1221.0, 600.0, Insets::ZERO);
@@ -706,6 +752,8 @@ fn stable_dynamic_ids_follow_domain_keys_instead_of_list_order() {
         TranscriptItem::Approval {
             id: "approval-stable".into(),
             tool: "write_file".into(),
+            scope_options: None,
+            origin: None,
         },
     ];
     let first = WorkspaceSnapshot::build(&state, 1221.0, 992.0, Insets::ZERO);
@@ -771,6 +819,8 @@ fn mixed_static_dynamic_and_transcript_ids_are_nonzero_unique_and_repeatable() {
         TranscriptItem::Approval {
             id: "unique-approval".into(),
             tool: "write_file".into(),
+            scope_options: None,
+            origin: None,
         },
     ]);
     let first = WorkspaceSnapshot::build(&state, 1221.0, 992.0, Insets::ZERO);

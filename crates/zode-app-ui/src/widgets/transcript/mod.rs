@@ -281,13 +281,24 @@ impl ThreadTranscript {
                     });
                 }
                 TranscriptItem::Approval {
-                    id: approval_id, ..
+                    id: approval_id,
+                    scope_options,
+                    ..
                 } => {
-                    for action in [
+                    let site_option = scope_options
+                        .as_ref()
+                        .is_some_and(|options| options.iter().any(|o| o == "site"));
+                    // Geometry-free enumeration: hit testing only needs
+                    // the action set, which mirrors `button_layout`.
+                    let mut actions = vec![
                         ApprovalAction::AllowOnce,
                         ApprovalAction::AllowAlways,
                         ApprovalAction::Deny,
-                    ] {
+                    ];
+                    if site_option {
+                        actions.insert(2, ApprovalAction::AllowAlwaysForSite);
+                    }
+                    for action in actions {
                         if Self::approval_widget_id(session, approval_id, action) == id {
                             return Some(ApprovalCard::command(approval_id.clone(), action));
                         }
@@ -432,6 +443,7 @@ impl ThreadTranscript {
         let action_key = match action {
             ApprovalAction::AllowOnce => 0_u8,
             ApprovalAction::AllowAlways => 1,
+            ApprovalAction::AllowAlwaysForSite => 3,
             ApprovalAction::Deny => 2,
         };
         stable_widget_id(0x31, &(session, approval_id, action_key))
@@ -829,8 +841,23 @@ fn paint_item(
         TranscriptItem::SubagentChip(chip) => {
             subagent_chip::paint(painter, content_rect, chip, theme)
         }
-        TranscriptItem::Approval { tool, .. } => {
-            ApprovalCard::paint(painter, content_rect, tool, theme)
+        TranscriptItem::Approval {
+            id: _,
+            tool,
+            scope_options,
+            origin,
+        } => {
+            let site_option = scope_options
+                .as_ref()
+                .is_some_and(|options| options.iter().any(|o| o == "site"));
+            ApprovalCard::paint(
+                painter,
+                content_rect,
+                tool,
+                origin.as_deref(),
+                site_option,
+                theme,
+            )
         }
         TranscriptItem::Status { message, .. } => {
             activity::paint_status(painter, content_rect, message, theme)

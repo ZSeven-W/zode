@@ -8,9 +8,10 @@ use zode_app_model::{
 };
 use zode_node_protocol::{
     AgentCommand, AgentCommandKind, AgentEndpoint, AgentEventStream, AgentQuery, AgentSnapshot,
-    ApprovalDecision, EndpointError, EndpointErrorKind, IntegrationRegistryEntry,
-    IntegrationRegistryKind, IntegrationRegistrySnapshot, IntegrationRegistryState, RuntimeOptions,
-    SandboxMode, SessionLocator, ThreadStatus, ThreadSummary, UserContent, WorkspaceUri,
+    ApprovalDecision, ApprovalScopeChoice, EndpointError, EndpointErrorKind,
+    IntegrationRegistryEntry, IntegrationRegistryKind, IntegrationRegistrySnapshot,
+    IntegrationRegistryState, RuntimeOptions, SandboxMode, SessionLocator, ThreadStatus,
+    ThreadSummary, UserContent, WorkspaceUri,
 };
 
 use super::{prepare_dispatch, reject_dispatch, CommandBridge};
@@ -546,12 +547,15 @@ async fn allow_always_persistence_fallback_removes_stale_card_and_reports_allow_
         .push(TranscriptItem::Approval {
             id: "approval-1".into(),
             tool: "write_file".into(),
+            scope_options: None,
+            origin: None,
         });
     let dispatch = prepare_dispatch(
         &mut state,
         AppCommand::Approve {
             id: "approval-1".into(),
             decision: ApprovalDecision::AllowAlways,
+            scope: None,
         },
     )
     .unwrap()
@@ -599,6 +603,49 @@ fn projectless_allow_always_is_scoped_to_one_use() {
             item,
             TranscriptItem::Status { code, message }
                 if code == "approval.projectless_allow_once" && message.contains("仅允许一次")
+        )));
+}
+
+#[test]
+fn site_scoped_always_skips_the_projectless_downgrade_and_carries_scope() {
+    // A site-scoped grant persists in the core site-auth store, never in
+    // project permissions, so the projectless AllowAlways downgrade does
+    // not apply and the wire command carries the site scope.
+    let mut state = fixture();
+    let session = state.current_session.clone().unwrap();
+    let root = WorkspaceUri::new("file:///tmp/zode-task-workspaces").unwrap();
+    let scratch = WorkspaceUri::new("file:///tmp/zode-task-workspaces/session").unwrap();
+    state.projectless_workspace_root = Some(root);
+    state.active_workspace = None;
+    state.threads[0].workspace_uri = scratch;
+    add_pending_approval(&mut state, &session);
+
+    let dispatch = prepare_dispatch(
+        &mut state,
+        AppCommand::Approve {
+            id: "approval-1".into(),
+            decision: ApprovalDecision::AllowAlways,
+            scope: Some(ApprovalScopeChoice::Site),
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    assert!(matches!(
+        dispatch.commands[0].kind,
+        AgentCommandKind::Approve {
+            decision: ApprovalDecision::AllowAlways,
+            scope: Some(ApprovalScopeChoice::Site),
+            ..
+        }
+    ));
+    assert!(state.transcripts[&session]
+        .items
+        .iter()
+        .all(|item| !matches!(
+            item,
+            TranscriptItem::Status { code, .. }
+                if code == "approval.projectless_allow_once"
         )));
 }
 
@@ -703,6 +750,8 @@ fn add_pending_approval(state: &mut zode_app_model::ZodeAppState, session: &Sess
         .push(TranscriptItem::Approval {
             id: "approval-1".into(),
             tool: "write_file".into(),
+            scope_options: None,
+            origin: None,
         });
 }
 
@@ -715,6 +764,7 @@ fn approval_dispatch(
         AppCommand::Approve {
             id: "approval-1".into(),
             decision,
+            scope: None,
         },
     )
     .unwrap()

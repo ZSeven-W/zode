@@ -794,10 +794,14 @@ pub fn reduce_agent_event_at(
             approval_id,
             tool,
             summary: _,
+            scope_options,
+            origin,
         } => {
             transcript.items.push(TranscriptItem::Approval {
                 id: approval_id.clone(),
                 tool,
+                scope_options,
+                origin,
             });
             transcript.touch_layout();
             state.approvals.insert(approval_id, session);

@@ -237,6 +237,7 @@ pub(super) fn apply_batch_failure(
         if let AgentCommandKind::Approve {
             approval_id,
             decision: ApprovalDecision::AllowAlways,
+            ..
         } = &failed_command.kind
         {
             apply_approval_fallback(state, &failed_command.session, approval_id, message);

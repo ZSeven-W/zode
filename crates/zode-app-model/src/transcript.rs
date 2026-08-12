@@ -312,6 +312,13 @@ pub enum TranscriptItem {
     Approval {
         id: String,
         tool: String,
+        /// Site-scoping options the gate offered for this request
+        /// (`"global"`, plus `"site"` when a resolvable origin backs
+        /// the call). `None` for approvals emitted by hosts that predate
+        /// site-scoped approvals.
+        scope_options: Option<Vec<String>>,
+        /// Page origin the request was authorized against, for display.
+        origin: Option<String>,
     },
     Status {
         code: String,

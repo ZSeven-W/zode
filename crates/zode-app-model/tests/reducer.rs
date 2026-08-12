@@ -546,6 +546,8 @@ fn approval_requested_updates_transcript_and_lookup() {
                 approval_id: "approval-1".into(),
                 tool: "shell".into(),
                 summary: "Run tests".into(),
+                scope_options: None,
+                origin: None,
             },
         ),
     );
@@ -555,9 +557,40 @@ fn approval_requested_updates_transcript_and_lookup() {
         vec![TranscriptItem::Approval {
             id: "approval-1".into(),
             tool: "shell".into(),
+            scope_options: None,
+            origin: None,
         }],
     );
     assert_eq!(state.approvals.get("approval-1"), Some(&session));
+}
+
+#[test]
+fn approval_requested_carries_scope_options_and_origin() {
+    let (mut state, session, turn_id) = active_state();
+    let event = AgentEvent {
+        version: 1,
+        session: session.clone(),
+        turn_id,
+        sequence: 1,
+        kind: AgentEventKind::ApprovalRequested {
+            approval_id: "approval-scoped".into(),
+            tool: "browser_act".into(),
+            summary: "navigate".into(),
+            scope_options: Some(vec!["global".into(), "site".into()]),
+            origin: Some("https://example.test".into()),
+        },
+    };
+    let outcome = reduce_agent_event(&mut state, event);
+    assert!(matches!(outcome, ReduceOutcome::Applied));
+    assert_eq!(
+        state.transcripts[&session].items,
+        vec![TranscriptItem::Approval {
+            id: "approval-scoped".into(),
+            tool: "browser_act".into(),
+            scope_options: Some(vec!["global".into(), "site".into()]),
+            origin: Some("https://example.test".into()),
+        }],
+    );
 }
 
 #[test]

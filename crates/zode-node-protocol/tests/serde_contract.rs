@@ -1,9 +1,9 @@
 use serde_json::{json, Value};
 use zode_node_protocol::{
     AgentCommand, AgentCommandKind, AgentEvent, AgentEventKind, ApprovalDecision, ApprovalMode,
-    EndpointError, EndpointErrorKind, NodeId, ProtocolError, RuntimeOptions, SandboxMode,
-    SessionLocator, SubagentSnapshot, SubagentStatus, TerminalId, ToolCall, ToolStatus, TurnId,
-    UsageSnapshot, UserContent, WorkspaceUri, PROTOCOL_VERSION,
+    ApprovalScopeChoice, EndpointError, EndpointErrorKind, NodeId, ProtocolError, RuntimeOptions,
+    SandboxMode, SessionLocator, SubagentSnapshot, SubagentStatus, TerminalId, ToolCall,
+    ToolStatus, TurnId, UsageSnapshot, UserContent, WorkspaceUri, PROTOCOL_VERSION,
 };
 
 const NODE_ID: &str = "00000000-0000-0000-0000-000000000001";
@@ -158,6 +158,7 @@ fn all_command_variants_have_golden_camel_case_wire_shapes() {
                 AgentCommandKind::Approve {
                     approval_id: "approval-1".into(),
                     decision: ApprovalDecision::AllowOnce,
+                    scope: None,
                 },
                 None,
             ),
@@ -351,6 +352,8 @@ fn all_known_event_variants_have_golden_camel_case_wire_shapes() {
                 approval_id: "approval-1".into(),
                 tool: "shell".into(),
                 summary: "Allow command?".into(),
+                scope_options: None,
+                origin: None,
             }),
             json!({
                 "version": 1,
@@ -812,12 +815,51 @@ fn non_turn_commands_may_retain_an_optional_turn_association() {
         AgentCommandKind::Approve {
             approval_id: "approval-1".into(),
             decision: ApprovalDecision::Deny,
+            scope: None,
         },
         Some(turn_id()),
     );
 
     command.validate().unwrap();
     assert_eq!(command.turn_id, Some(turn_id()));
+}
+
+#[test]
+fn site_scoped_approve_command_round_trips_its_scope() {
+    // A scope-aware client sends `scope: "site"`; the wire keeps it
+    // camelCase and a scope-blind client's JSON (no scope field) still
+    // decodes as `None`.
+    let scoped = command(
+        AgentCommandKind::Approve {
+            approval_id: "approval-1".into(),
+            decision: ApprovalDecision::AllowAlways,
+            scope: Some(ApprovalScopeChoice::Site),
+        },
+        None,
+    );
+    let wire = serde_json::to_value(&scoped).unwrap();
+    assert_eq!(wire["scope"], "site"); // kind is flattened into the envelope
+    let decoded = AgentCommand::decode_json(&wire.to_string()).unwrap();
+    assert!(matches!(
+        decoded.kind,
+        AgentCommandKind::Approve {
+            scope: Some(ApprovalScopeChoice::Site),
+            ..
+        }
+    ));
+
+    let legacy = json!({
+        "version": 1,
+        "session": { "nodeId": NODE_ID, "sessionId": "session-1" },
+        "type": "approve",
+        "approvalId": "approval-1",
+        "decision": "allowAlways"
+    });
+    let decoded = AgentCommand::decode_json(&legacy.to_string()).unwrap();
+    assert!(matches!(
+        decoded.kind,
+        AgentCommandKind::Approve { scope: None, .. }
+    ));
 }
 
 #[test]

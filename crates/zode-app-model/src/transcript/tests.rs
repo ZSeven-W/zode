@@ -51,6 +51,8 @@ fn rich_transcript_fixture() -> Vec<TranscriptItem> {
         TranscriptItem::Approval {
             id: "approval-1".into(),
             tool: "shell".into(),
+            scope_options: None,
+            origin: None,
         },
         TranscriptItem::Status {
             code: "running".into(),

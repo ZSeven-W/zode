@@ -180,6 +180,7 @@ impl FixtureApp {
                 AgentCommandKind::Approve {
                     approval_id: approval_id.into(),
                     decision: ApprovalDecision::AllowAlways,
+                    scope: None,
                 },
             ))
             .await

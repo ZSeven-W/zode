@@ -202,6 +202,8 @@ fn control_events() -> Vec<AgentEventKind> {
             approval_id: "approval-1".into(),
             tool: "shell".into(),
             summary: "run command".into(),
+            scope_options: None,
+            origin: None,
         },
         AgentEventKind::DiffInvalidated,
         AgentEventKind::Usage {
