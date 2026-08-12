@@ -321,6 +321,13 @@ pub(crate) fn reduce_task_navigation(
             lightbox.step_zoom(*increase);
             Some(NavigationOutcome::Applied)
         }
+        AppCommand::DismissApprovalSuggestion => {
+            if state.approval_suggestion.dismissed {
+                return Some(NavigationOutcome::Ignored);
+            }
+            state.approval_suggestion.dismissed = true;
+            Some(NavigationOutcome::Applied)
+        }
         _ => None,
     }
 }
@@ -472,5 +479,18 @@ mod lightbox_tests {
         reduce_task_navigation(&mut state, &AppCommand::StepLightboxZoom { increase: true });
         let after = state.lightbox.as_ref().unwrap().zoom_percent();
         assert!(after > before);
+    }
+
+    #[test]
+    fn dismissing_the_approval_suggestion_is_applied_once() {
+        let (mut state, _session) = state_with_image();
+        assert!(!state.approval_suggestion.dismissed);
+        let outcome = reduce_task_navigation(&mut state, &AppCommand::DismissApprovalSuggestion);
+        assert_eq!(outcome, Some(NavigationOutcome::Applied));
+        assert!(state.approval_suggestion.dismissed);
+        assert_eq!(
+            reduce_task_navigation(&mut state, &AppCommand::DismissApprovalSuggestion),
+            Some(NavigationOutcome::Ignored),
+        );
     }
 }

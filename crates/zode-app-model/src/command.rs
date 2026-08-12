@@ -297,6 +297,8 @@ pub enum AppCommand {
         /// an always-allow to the origin named in the approval request.
         scope: Option<ApprovalScopeChoice>,
     },
+    /// Hides the "替我审批" suggestion banner for the rest of this run.
+    DismissApprovalSuggestion,
     SetModel(String),
     /// Reload provider credentials and model groups after the desktop settings
     /// surface atomically persists the global configuration.

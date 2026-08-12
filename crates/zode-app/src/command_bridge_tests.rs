@@ -649,6 +649,30 @@ fn site_scoped_always_skips_the_projectless_downgrade_and_carries_scope() {
         )));
 }
 
+#[test]
+fn manual_approvals_count_toward_the_auto_approval_suggestion() {
+    // Every explicit approval-card decision bumps the counter that
+    // drives the "替我审批" banner (Codex parity).
+    let mut state = fixture();
+    let session = state.current_session.clone().unwrap();
+    for _ in 0..2 {
+        add_pending_approval(&mut state, &session);
+        let _ = approval_dispatch(&mut state, ApprovalDecision::AllowOnce);
+        state.approvals.remove("approval-1");
+    }
+    assert_eq!(state.approval_suggestion.manual_approvals, 2);
+    assert!(!state
+        .approval_suggestion
+        .should_show(state.composer.approval_mode));
+
+    add_pending_approval(&mut state, &session);
+    let _ = approval_dispatch(&mut state, ApprovalDecision::Deny);
+    assert_eq!(state.approval_suggestion.manual_approvals, 3);
+    assert!(state
+        .approval_suggestion
+        .should_show(state.composer.approval_mode));
+}
+
 #[tokio::test]
 async fn approval_preflight_failure_keeps_the_card_retryable() {
     let endpoint = FakeEndpoint::failing_at(0);

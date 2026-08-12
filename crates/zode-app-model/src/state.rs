@@ -595,6 +595,34 @@ pub struct ShellState {
     pub page: ShellPage,
 }
 
+/// Manual approvals needed before the app suggests enabling auto-approval
+/// (Codex parity: after several manual approvals, offer "替我审批").
+pub const APPROVAL_SUGGESTION_THRESHOLD: u32 = 3;
+
+/// Tracks manual approval volume so the UI can offer the auto-approval
+/// preset. The counter is app-lifetime state; dismissing hides the
+/// suggestion until the next session starts (the counter is not reset by
+/// dismissal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ApprovalSuggestionState {
+    /// Manual approvals resolved so far (every explicit allow/deny
+    /// decision on an approval card).
+    pub manual_approvals: u32,
+    /// The user dismissed the suggestion for the rest of this run.
+    pub dismissed: bool,
+}
+
+impl ApprovalSuggestionState {
+    /// Whether the suggestion should be shown right now: enough manual
+    /// approvals, not dismissed, and the session still runs in the
+    /// interactive `Request` mode (auto or full mode makes it moot).
+    pub fn should_show(&self, approval_mode: ApprovalMode) -> bool {
+        !self.dismissed
+            && approval_mode == ApprovalMode::Request
+            && self.manual_approvals >= APPROVAL_SUGGESTION_THRESHOLD
+    }
+}
+
 /// The single source of truth read by desktop widgets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZodeAppState {
@@ -640,6 +668,8 @@ pub struct ZodeAppState {
     pub provider_models: ProviderModelsState,
     pub archived_tasks: ArchivedTasksState,
     pub composer: ComposerState,
+    /// Manual-approval volume driving the "替我审批" suggestion banner.
+    pub approval_suggestion: ApprovalSuggestionState,
     /// Global runtime defaults used by new tasks and the composer reset action.
     pub composer_defaults: Option<RuntimeOptions>,
     /// Interactive bootstrap detected that provider credentials are still absent.
@@ -876,6 +906,7 @@ pub fn demo_state() -> ZodeAppState {
         provider_models: ProviderModelsState::default(),
         archived_tasks: ArchivedTasksState::default(),
         composer: ComposerState::default(),
+        approval_suggestion: ApprovalSuggestionState::default(),
         composer_defaults: None,
         provider_setup_required: false,
         usage: BTreeMap::new(),
@@ -889,5 +920,40 @@ pub fn demo_state() -> ZodeAppState {
             sidebar_open: true,
             page: ShellPage::Conversation,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestion_requires_the_threshold_in_request_mode() {
+        let state = ApprovalSuggestionState {
+            manual_approvals: APPROVAL_SUGGESTION_THRESHOLD - 1,
+            dismissed: false,
+        };
+        assert!(!state.should_show(ApprovalMode::Request));
+        let state = ApprovalSuggestionState {
+            manual_approvals: APPROVAL_SUGGESTION_THRESHOLD,
+            dismissed: false,
+        };
+        assert!(state.should_show(ApprovalMode::Request));
+    }
+
+    #[test]
+    fn suggestion_never_shows_when_dismissed_or_out_of_request_mode() {
+        let state = ApprovalSuggestionState {
+            manual_approvals: 99,
+            dismissed: true,
+        };
+        assert!(!state.should_show(ApprovalMode::Request));
+        for mode in [ApprovalMode::Auto, ApprovalMode::Full] {
+            let state = ApprovalSuggestionState {
+                manual_approvals: 99,
+                dismissed: false,
+            };
+            assert!(!state.should_show(mode));
+        }
     }
 }

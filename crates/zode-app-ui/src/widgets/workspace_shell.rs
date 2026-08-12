@@ -7,13 +7,13 @@ use zode_app_model::{
 
 use super::project_sidebar::workspace_label;
 use super::{
-    BrowserFrameView, BrowserPanel, CollapsedSidebarChrome, ComingSoonPage, Composer,
-    ComposerContextMenu as ComposerContextMenuWidget, ComposerFooterMenuWidget, DocumentPreview,
-    EmptyState, EnvironmentPanel, GlobalSearch, GlobalSearchViewState, IntegrationsPage, Lightbox,
-    PanelPicker, ProjectPicker, ProjectPickerViewState, ProjectSidebar, ReviewPanel, SettingsPanel,
-    SubagentsPanel, TerminalGrid, TerminalPanel, TerminalSecondaryPanel, TerminalSelection,
-    ThreadHeader, ThreadTranscript, TranscriptFindBar, TranscriptImageSource,
-    UnavailableSecondaryPanel, WindowChrome,
+    ApprovalSuggestion, BrowserFrameView, BrowserPanel, CollapsedSidebarChrome, ComingSoonPage,
+    Composer, ComposerContextMenu as ComposerContextMenuWidget, ComposerFooterMenuWidget,
+    DocumentPreview, EmptyState, EnvironmentPanel, GlobalSearch, GlobalSearchViewState,
+    IntegrationsPage, Lightbox, PanelPicker, ProjectPicker, ProjectPickerViewState, ProjectSidebar,
+    ReviewPanel, SettingsPanel, SubagentsPanel, TerminalGrid, TerminalPanel,
+    TerminalSecondaryPanel, TerminalSelection, ThreadHeader, ThreadTranscript, TranscriptFindBar,
+    TranscriptImageSource, UnavailableSecondaryPanel, WindowChrome,
 };
 use crate::{
     Insets, PinnedSummaryMode, RectExt, WidgetId, WorkspaceLayout, WorkspaceSnapshot, ZodeTheme,
@@ -698,6 +698,11 @@ fn paint_conversation(
         menu_active,
         theme,
     );
+    // "替我审批" suggestion banner floats above the composer (Codex
+    // parity); painted last so it reads as an overlay over the gap.
+    if let Some(suggestion) = ApprovalSuggestion::layout(geometry.composer, state) {
+        ApprovalSuggestion::paint(painter, &suggestion, hovered, state, theme);
+    }
     let picker_trigger = match state.project_picker.anchor {
         ProjectPickerAnchor::Welcome => welcome_title.and_then(|title| title.project),
         ProjectPickerAnchor::Composer => Composer::context_interaction_layout(

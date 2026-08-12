@@ -2,15 +2,15 @@ use zode_app_model::{
     AppCommand, ComposerContextMenu, ComposerFooterMenu, ThemePreference, ZodeAppState,
 };
 use zode_app_ui::{
-    Composer, ComposerContextMenu as ComposerContextMenuWidget, ComposerFooterMenuWidget,
-    DocumentPreview, EnvironmentPanel, GlobalSearch, IntegrationsPage, Lightbox, PinnedSummaryMode,
-    ProjectPicker, ProjectSidebar, ReviewPanel, SettingsPanel, SidebarAction, SubagentsPanel,
-    TerminalSecondaryPanel, ThreadHeader, ThreadTranscript, UnavailableSecondaryPanel, WidgetId,
-    WorkspaceSnapshot, COMPOSER_ADD_ID, COMPOSER_BRANCH_ID, COMPOSER_LOCATION_ID,
-    COMPOSER_MODEL_ID, COMPOSER_PERMISSION_ID, COMPOSER_PROJECT_ID, ENVIRONMENT_CLOSE_ID,
-    HEADER_ENVIRONMENT_ID, HIGH_CONTRAST_ID, PROJECT_PICKER_NEW_ID, PROJECT_PICKER_PROJECTLESS_ID,
-    PROJECT_PICKER_TRIGGER_ID, REDUCED_MOTION_ID, SECONDARY_PANE_BREAKPOINT, THEME_DARK_ID,
-    THEME_LIGHT_ID, THEME_SYSTEM_ID,
+    ApprovalSuggestion, Composer, ComposerContextMenu as ComposerContextMenuWidget,
+    ComposerFooterMenuWidget, DocumentPreview, EnvironmentPanel, GlobalSearch, IntegrationsPage,
+    Lightbox, PinnedSummaryMode, ProjectPicker, ProjectSidebar, ReviewPanel, SettingsPanel,
+    SidebarAction, SubagentsPanel, TerminalSecondaryPanel, ThreadHeader, ThreadTranscript,
+    UnavailableSecondaryPanel, WidgetId, WorkspaceSnapshot, COMPOSER_ADD_ID, COMPOSER_BRANCH_ID,
+    COMPOSER_LOCATION_ID, COMPOSER_MODEL_ID, COMPOSER_PERMISSION_ID, COMPOSER_PROJECT_ID,
+    ENVIRONMENT_CLOSE_ID, HEADER_ENVIRONMENT_ID, HIGH_CONTRAST_ID, PROJECT_PICKER_NEW_ID,
+    PROJECT_PICKER_PROJECTLESS_ID, PROJECT_PICKER_TRIGGER_ID, REDUCED_MOTION_ID,
+    SECONDARY_PANE_BREAKPOINT, THEME_DARK_ID, THEME_LIGHT_ID, THEME_SYSTEM_ID,
 };
 
 pub(super) fn widget_command_for_snapshot(
@@ -85,6 +85,7 @@ pub(super) fn widget_command(state: &ZodeAppState, id: WidgetId) -> Option<AppCo
         .or_else(|| ComposerContextMenuWidget::command_for_widget(state, id))
         .or_else(|| composer_footer_command(id))
         .or_else(|| ComposerFooterMenuWidget::command_for_widget(state, id))
+        .or_else(|| ApprovalSuggestion::command_for_widget(state, id))
         .or_else(|| Composer::command_for_widget(state, id))
         .or_else(|| ThreadTranscript::command_for_widget(state, id))
 }

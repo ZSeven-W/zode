@@ -371,6 +371,12 @@ pub fn prepare_dispatch(
             } else {
                 approval::scoped_decision(state, &session, decision)
             };
+            // Every explicit approval card decision counts toward the
+            // "替我审批" suggestion (Codex parity); the banner derives
+            // visibility from the counter, the dismiss flag and the
+            // current approval mode.
+            state.approval_suggestion.manual_approvals =
+                state.approval_suggestion.manual_approvals.saturating_add(1);
             (
                 session,
                 turn_id,

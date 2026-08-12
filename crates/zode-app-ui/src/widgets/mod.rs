@@ -1,4 +1,6 @@
 mod approval_card;
+#[path = "approval-suggestion.rs"]
+mod approval_suggestion;
 mod browser_panel;
 mod collapsed_sidebar_chrome;
 mod coming_soon_page;
@@ -40,6 +42,10 @@ mod window_chrome;
 mod workspace_shell;
 
 pub use approval_card::{ApprovalAction, ApprovalButtonLayout, ApprovalCard};
+pub use approval_suggestion::{
+    ApprovalSuggestion, ApprovalSuggestionLayout, APPROVAL_SUGGESTION_BANNER_ID,
+    APPROVAL_SUGGESTION_DISMISS_ID, APPROVAL_SUGGESTION_ENABLE_ID,
+};
 pub use browser_panel::{
     BrowserFrameView, BrowserPanel, BrowserPanelLayout, BROWSER_PANEL_CLOSE_ID,
 };

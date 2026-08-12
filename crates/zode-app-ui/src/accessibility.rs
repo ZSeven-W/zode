@@ -4,14 +4,16 @@ use jian_widgets::{Point2D, Rect};
 use zode_app_model::{IntegrationsTab, PreviewState, SecondaryPane, ShellRoute, ZodeAppState};
 
 use crate::{
-    composer_queue_reserved_height, Composer, DocumentPreview, GlobalSearchViewState, Insets,
-    PanelPicker, PinnedSummaryMode, ProjectPickerViewState, RectExt, ReviewPanel,
-    SecondarySidebarLayoutOptions, SettingsPanel, SubagentsPanel, TerminalSecondaryPanel,
-    ThreadTranscript, UnavailableSecondaryPanel, WorkspaceLayout, COMPOSER_ATTACHMENT_H,
-    COMPOSER_H, COMPOSER_INPUT_H, DOCUMENT_PREVIEW_CLOSE_ID, DOCUMENT_PREVIEW_CONTENT_ID,
-    DOCUMENT_PREVIEW_EXTERNAL_ID, DOCUMENT_PREVIEW_RETRY_ID, INTEGRATIONS_PLUGINS_TAB_ID,
-    INTEGRATIONS_SKILLS_TAB_ID, SECONDARY_PANE_BREAKPOINT, SUBAGENTS_PANEL_CLOSE_ID,
-    SUBAGENTS_PANEL_SHOW_MORE_ID, TERMINAL_SECONDARY_CLOSE_ID, UNAVAILABLE_SECONDARY_CLOSE_ID,
+    composer_queue_reserved_height, ApprovalSuggestion, Composer, DocumentPreview,
+    GlobalSearchViewState, Insets, PanelPicker, PinnedSummaryMode, ProjectPickerViewState, RectExt,
+    ReviewPanel, SecondarySidebarLayoutOptions, SettingsPanel, SubagentsPanel,
+    TerminalSecondaryPanel, ThreadTranscript, UnavailableSecondaryPanel, WorkspaceLayout,
+    APPROVAL_SUGGESTION_BANNER_ID, APPROVAL_SUGGESTION_DISMISS_ID, APPROVAL_SUGGESTION_ENABLE_ID,
+    COMPOSER_ATTACHMENT_H, COMPOSER_H, COMPOSER_INPUT_H, DOCUMENT_PREVIEW_CLOSE_ID,
+    DOCUMENT_PREVIEW_CONTENT_ID, DOCUMENT_PREVIEW_EXTERNAL_ID, DOCUMENT_PREVIEW_RETRY_ID,
+    INTEGRATIONS_PLUGINS_TAB_ID, INTEGRATIONS_SKILLS_TAB_ID, SECONDARY_PANE_BREAKPOINT,
+    SUBAGENTS_PANEL_CLOSE_ID, SUBAGENTS_PANEL_SHOW_MORE_ID, TERMINAL_SECONDARY_CLOSE_ID,
+    UNAVAILABLE_SECONDARY_CLOSE_ID,
 };
 
 mod composer_footer;
@@ -336,6 +338,45 @@ impl WorkspaceSnapshot {
                     append_empty_suggestion_nodes(&mut nodes, &layout, &mut focus_order, state);
                     let composer_layout = Composer::layout_for_state(layout.composer, state);
                     append_queue_nodes(&mut nodes, &layout, &mut focus_order, state);
+                    if let Some(suggestion) = ApprovalSuggestion::layout(layout.composer, state) {
+                        if let Some(visible_banner) =
+                            ThreadTranscript::clip_to_viewport(suggestion.banner, layout.viewport)
+                        {
+                            nodes.push(node(
+                                APPROVAL_SUGGESTION_BANNER_ID,
+                                visible_banner,
+                                Role::Group,
+                                &format!(
+                                    "已手动批准 {} 次 · 可开启自动批准",
+                                    state.approval_suggestion.manual_approvals
+                                ),
+                                None,
+                                Vec::new(),
+                                None,
+                                CursorHint::Default,
+                            ));
+                        }
+                        for (rect, id, label) in [
+                            (suggestion.enable, APPROVAL_SUGGESTION_ENABLE_ID, "开启"),
+                            (suggestion.dismiss, APPROVAL_SUGGESTION_DISMISS_ID, "关闭"),
+                        ] {
+                            let Some(visible_button) =
+                                ThreadTranscript::clip_to_viewport(rect, layout.viewport)
+                            else {
+                                continue;
+                            };
+                            nodes.push(node(
+                                id,
+                                visible_button,
+                                Role::Button,
+                                label,
+                                None,
+                                vec![Action::Click, Action::Focus],
+                                next_order(&mut focus_order),
+                                CursorHint::Pointer,
+                            ));
+                        }
+                    }
                     if let Some(attachment_strip) = composer_layout.attachments {
                         for attachment_layout in
                             Composer::attachment_layouts(attachment_strip, &state.composer)
