@@ -8,7 +8,8 @@ use zode_app_ui::{
     COMPOSER_ADD_GOAL_ID, COMPOSER_ADD_ID, COMPOSER_ADD_PLAN_ID, COMPOSER_ADD_WECHAT_ID,
     COMPOSER_MODEL_ADD_ID, COMPOSER_MODEL_CONFIGURE_ID, COMPOSER_MODEL_EFFORTS_ID,
     COMPOSER_MODEL_EFFORT_HIGH_ID, COMPOSER_MODEL_ID, COMPOSER_MODEL_MODELS_ID,
-    COMPOSER_MODEL_RESET_ID, COMPOSER_MODEL_SPEEDS_ID, COMPOSER_MODEL_SPEED_ID,
+    COMPOSER_MODEL_RESET_ID, COMPOSER_MODEL_SPEEDS_ID, COMPOSER_MODEL_SPEED_FAST_ID,
+    COMPOSER_MODEL_SPEED_SMART_ID, COMPOSER_MODEL_SPEED_STANDARD_ID, COMPOSER_MODEL_SPEED_ULTRA_ID,
     COMPOSER_PERMISSION_CUSTOM_ID, COMPOSER_PERMISSION_FULL_ID, COMPOSER_PERMISSION_ID,
     COMPOSER_PERMISSION_REQUEST_ID,
 };
@@ -148,23 +149,84 @@ fn unconfigured_builtin_codex_stays_actionable_and_runtime_gaps_are_explicit() {
 
     state.composer.footer_menu = Some(ComposerFooterMenu::ModelSpeed);
     let layout = menu(&state);
-    let speed = layout
+    // Speed tiers are real choices now (Codex power-slider parity),
+    // each mapping to the runtime's effort axis.
+    let fast = layout
         .rows
         .iter()
-        .find(|row| row.id == COMPOSER_MODEL_SPEED_ID)
+        .find(|row| row.id == COMPOSER_MODEL_SPEED_FAST_ID)
         .unwrap();
-
-    assert!(!speed.enabled);
-    assert_eq!(speed.detail.as_deref(), Some("当前仅支持标准速度"));
+    assert_eq!(fast.label, "更快");
+    assert!(fast.enabled);
     assert_eq!(
-        ComposerFooterMenuWidget::command_for_widget(&state, COMPOSER_MODEL_SPEED_ID),
-        None
+        ComposerFooterMenuWidget::command_for_widget(&state, COMPOSER_MODEL_SPEED_FAST_ID),
+        Some(AppCommand::SetEffort("low".into()))
+    );
+    assert_eq!(
+        ComposerFooterMenuWidget::command_for_widget(&state, COMPOSER_MODEL_SPEED_SMART_ID),
+        Some(AppCommand::SetEffort("high".into()))
+    );
+    let ultra = layout
+        .rows
+        .iter()
+        .find(|row| row.id == COMPOSER_MODEL_SPEED_ULTRA_ID)
+        .unwrap();
+    assert_eq!(ultra.label, "极限");
+    assert_eq!(ultra.detail.as_deref(), Some("使用更多 token"));
+    assert_eq!(
+        ComposerFooterMenuWidget::command_for_widget(&state, COMPOSER_MODEL_SPEED_ULTRA_ID),
+        Some(AppCommand::SetEffort("xhigh".into()))
     );
     state.composer.footer_menu = Some(ComposerFooterMenu::Model);
     assert_eq!(
         ComposerFooterMenuWidget::command_for_widget(&state, COMPOSER_MODEL_RESET_ID),
         Some(AppCommand::ResetComposerRuntime)
     );
+}
+
+#[test]
+fn speed_tier_selection_tracks_the_current_effort() {
+    let mut state = demo_state();
+    state.composer.footer_menu = Some(ComposerFooterMenu::Model);
+    // Default (no effort): the standard tier is implied and the root
+    // 速度 row shows it.
+    let root = menu(&state);
+    let speeds_row = root
+        .rows
+        .iter()
+        .find(|row| row.id == COMPOSER_MODEL_SPEEDS_ID)
+        .unwrap();
+    assert_eq!(speeds_row.detail.as_deref(), Some("标准"));
+
+    // Effort set: the matching tier is selected and shown on the root row.
+    for (effort, label) in [
+        ("low", "更快"),
+        ("medium", "标准"),
+        ("high", "更强"),
+        ("xhigh", "极限"),
+    ] {
+        state.composer.effort = Some(effort.into());
+        state.composer.footer_menu = Some(ComposerFooterMenu::Model);
+        let root = menu(&state);
+        let speeds_row = root
+            .rows
+            .iter()
+            .find(|row| row.id == COMPOSER_MODEL_SPEEDS_ID)
+            .unwrap();
+        assert_eq!(speeds_row.detail.as_deref(), Some(label), "effort {effort}");
+
+        state.composer.footer_menu = Some(ComposerFooterMenu::ModelSpeed);
+        let layout = menu(&state);
+        let id = match effort {
+            "low" => COMPOSER_MODEL_SPEED_FAST_ID,
+            "medium" => COMPOSER_MODEL_SPEED_STANDARD_ID,
+            "high" => COMPOSER_MODEL_SPEED_SMART_ID,
+            _ => COMPOSER_MODEL_SPEED_ULTRA_ID,
+        };
+        let selected = layout.rows.iter().filter(|row| row.selected).count();
+        assert_eq!(selected, 1, "exactly one speed tier is selected");
+        assert!(layout.rows.iter().any(|row| row.id == id && row.selected));
+    }
 }
 
 #[test]

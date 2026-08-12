@@ -28,6 +28,10 @@ pub const COMPOSER_MODEL_EFFORT_MEDIUM_ID: WidgetId = WidgetId(8_631);
 pub const COMPOSER_MODEL_EFFORT_HIGH_ID: WidgetId = WidgetId(8_632);
 pub const COMPOSER_MODEL_EFFORT_XHIGH_ID: WidgetId = WidgetId(8_633);
 pub const COMPOSER_MODEL_SPEED_ID: WidgetId = WidgetId(8_634);
+pub const COMPOSER_MODEL_SPEED_FAST_ID: WidgetId = WidgetId(8_642);
+pub const COMPOSER_MODEL_SPEED_STANDARD_ID: WidgetId = WidgetId(8_643);
+pub const COMPOSER_MODEL_SPEED_SMART_ID: WidgetId = WidgetId(8_644);
+pub const COMPOSER_MODEL_SPEED_ULTRA_ID: WidgetId = WidgetId(8_645);
 pub const COMPOSER_MODEL_RESET_ID: WidgetId = WidgetId(8_635);
 pub const COMPOSER_MODEL_CONFIGURE_ID: WidgetId = WidgetId(8_636);
 pub const COMPOSER_MODEL_MODELS_ID: WidgetId = WidgetId(8_637);
@@ -297,6 +301,21 @@ impl ComposerFooterMenuWidget {
                 Some(AppCommand::SetEffort("high".into()))
             }
             (ComposerFooterMenu::ModelEffort, COMPOSER_MODEL_EFFORT_XHIGH_ID) => {
+                Some(AppCommand::SetEffort("xhigh".into()))
+            }
+            // Speed tiers are product labels over the same effort axis
+            // the runtime exposes (Codex power-slider parity): faster =
+            // low reasoning, ultra = xhigh with the cost warning.
+            (ComposerFooterMenu::ModelSpeed, COMPOSER_MODEL_SPEED_FAST_ID) => {
+                Some(AppCommand::SetEffort("low".into()))
+            }
+            (ComposerFooterMenu::ModelSpeed, COMPOSER_MODEL_SPEED_STANDARD_ID) => {
+                Some(AppCommand::SetEffort("medium".into()))
+            }
+            (ComposerFooterMenu::ModelSpeed, COMPOSER_MODEL_SPEED_SMART_ID) => {
+                Some(AppCommand::SetEffort("high".into()))
+            }
+            (ComposerFooterMenu::ModelSpeed, COMPOSER_MODEL_SPEED_ULTRA_ID) => {
                 Some(AppCommand::SetEffort("xhigh".into()))
             }
             (ComposerFooterMenu::Model, COMPOSER_MODEL_RESET_ID)
@@ -616,6 +635,18 @@ fn effort_label(effort: &str) -> &'static str {
         "high" => "高",
         "xhigh" => "极高",
         _ => "默认",
+    }
+}
+
+/// Product-facing label for the speed tier implied by the current
+/// effort (Codex power-slider parity). `None`/unknown effort is the
+/// runtime default, which the standard tier represents.
+fn speed_label(effort: Option<&str>) -> &'static str {
+    match effort {
+        Some("low") => "更快",
+        Some("high") => "更强",
+        Some("xhigh") => "极限",
+        _ => "标准",
     }
 }
 

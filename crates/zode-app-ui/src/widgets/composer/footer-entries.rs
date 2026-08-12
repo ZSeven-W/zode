@@ -3,12 +3,13 @@ use zode_app_model::{subagent_entry, ComposerFooterMenu, ZodeAppState};
 use zode_node_protocol::{ApprovalMode, SandboxMode};
 
 use super::{
-    effort_label, runtime_controls_locked, ComposerFooterRowLayout, COMPACT_ROW_H,
+    effort_label, runtime_controls_locked, speed_label, ComposerFooterRowLayout, COMPACT_ROW_H,
     COMPOSER_ADD_FILE_ID, COMPOSER_ADD_GOAL_ID, COMPOSER_ADD_PLAN_ID, COMPOSER_ADD_WECHAT_ID,
     COMPOSER_MODEL_ADD_ID, COMPOSER_MODEL_BACK_ID, COMPOSER_MODEL_CONFIGURE_ID,
     COMPOSER_MODEL_EFFORTS_ID, COMPOSER_MODEL_EFFORT_HIGH_ID, COMPOSER_MODEL_EFFORT_LOW_ID,
     COMPOSER_MODEL_EFFORT_MEDIUM_ID, COMPOSER_MODEL_EFFORT_XHIGH_ID, COMPOSER_MODEL_MODELS_ID,
-    COMPOSER_MODEL_RESET_ID, COMPOSER_MODEL_SPEEDS_ID, COMPOSER_MODEL_SPEED_ID,
+    COMPOSER_MODEL_RESET_ID, COMPOSER_MODEL_SPEEDS_ID, COMPOSER_MODEL_SPEED_FAST_ID,
+    COMPOSER_MODEL_SPEED_SMART_ID, COMPOSER_MODEL_SPEED_STANDARD_ID, COMPOSER_MODEL_SPEED_ULTRA_ID,
     COMPOSER_PERMISSION_AUTO_ID, COMPOSER_PERMISSION_CUSTOM_ID, COMPOSER_PERMISSION_FULL_ID,
     COMPOSER_PERMISSION_REQUEST_ID, ROW_H, SECTION_H,
 };
@@ -150,7 +151,7 @@ pub(super) fn model_entries(state: &ZodeAppState) -> Vec<MenuEntry> {
     match state.composer.footer_menu {
         Some(ComposerFooterMenu::ModelModels) => model_choice_entries(state),
         Some(ComposerFooterMenu::ModelEffort) => effort_entries(state),
-        Some(ComposerFooterMenu::ModelSpeed) => speed_entries(),
+        Some(ComposerFooterMenu::ModelSpeed) => speed_entries(state),
         _ => model_root_entries(state),
     }
 }
@@ -192,7 +193,7 @@ fn model_root_entries(state: &ZodeAppState) -> Vec<MenuEntry> {
         entry(
             COMPOSER_MODEL_SPEEDS_ID,
             "速度",
-            Some("标准"),
+            Some(speed_label(state.composer.effort.as_deref())),
             SemanticIcon::Refresh,
             true,
             false,
@@ -282,20 +283,47 @@ fn effort_entries(state: &ZodeAppState) -> Vec<MenuEntry> {
     entries
 }
 
-fn speed_entries() -> Vec<MenuEntry> {
-    vec![
-        back_entry(),
-        MenuEntry::Section("速度".into()),
-        entry(
-            COMPOSER_MODEL_SPEED_ID,
-            "标准",
-            Some("当前仅支持标准速度"),
-            SemanticIcon::Refresh,
-            false,
-            true,
-            true,
+/// Speed tiers (Codex power-slider parity): product labels over the
+/// runtime's effort axis. `fast`/`standard`/`smart`/`ultra` map to
+/// low/medium/high/xhigh reasoning; ultra carries the cost warning.
+fn speed_entries(state: &ZodeAppState) -> Vec<MenuEntry> {
+    let locked = runtime_controls_locked(state);
+    let locked_detail = locked.then_some("任务运行中，完成后可更改");
+    let mut entries = vec![back_entry(), MenuEntry::Section("速度".into())];
+    for (id, value, label, detail) in [
+        (
+            COMPOSER_MODEL_SPEED_FAST_ID,
+            "low",
+            "更快",
+            "减少推理，响应更快",
         ),
-    ]
+        (COMPOSER_MODEL_SPEED_STANDARD_ID, "medium", "标准", ""),
+        (COMPOSER_MODEL_SPEED_SMART_ID, "high", "更强", "更多推理"),
+        (
+            COMPOSER_MODEL_SPEED_ULTRA_ID,
+            "xhigh",
+            "极限",
+            "使用更多 token",
+        ),
+    ] {
+        let selected = match state.composer.effort.as_deref() {
+            Some(current) => current == value,
+            // No effort set means the runtime default, which the
+            // standard tier represents.
+            None => value == "medium",
+        };
+        let detail = (!detail.is_empty()).then_some(detail);
+        entries.push(entry(
+            id,
+            label,
+            locked_detail.or(detail),
+            SemanticIcon::Refresh,
+            !locked,
+            selected,
+            true,
+        ));
+    }
+    entries
 }
 
 fn back_entry() -> MenuEntry {
