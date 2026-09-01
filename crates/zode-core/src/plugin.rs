@@ -166,7 +166,7 @@ pub const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
         "computer",
         "Built-in computer-use control (macOS: read the accessibility tree, screenshot, \
          click, type, key, scroll, drag)",
-        &["computer_read", "computer_act"],
+        &["ComputerRead", "ComputerAct"],
     ),
 ];
 
@@ -358,8 +358,8 @@ mod tests {
 
     #[test]
     fn computer_tools_are_grouped() {
-        assert_eq!(group_of("computer_read"), Some("computer"));
-        assert_eq!(group_of("computer_act"), Some("computer"));
+        assert_eq!(group_of("ComputerRead"), Some("computer"));
+        assert_eq!(group_of("ComputerAct"), Some("computer"));
     }
 
     #[test]

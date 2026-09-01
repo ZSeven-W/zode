@@ -1,4 +1,4 @@
-//! Computer-use-aware gate view: approval prompts for `computer_act` carry
+//! Computer-use-aware gate view: approval prompts for `ComputerAct` carry
 //! the target app and a description of the resolved element, both derived
 //! by the backend — never trusted from the model's own tool-call input
 //! (mirrors `BrowserGateView`, see `browser/gate.rs`).
@@ -87,7 +87,7 @@ mod tests {
     #[async_trait::async_trait]
     impl agent::tool::Tool for EchoInput {
         fn name(&self) -> &str {
-            "computer_act"
+            "ComputerAct"
         }
         fn description(&self) -> &str {
             "t"
@@ -143,7 +143,7 @@ mod tests {
         t.call(&ctx, json!({})).await.unwrap();
         assert_eq!(gate.seen.lock().unwrap().len(), 1);
         let flags = s.perm_flags();
-        assert_eq!(flags[0].0, "computer_act");
+        assert_eq!(flags[0].0, "ComputerAct");
         assert!(flags[0].1.load(std::sync::atomic::Ordering::Relaxed));
     }
 

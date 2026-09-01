@@ -853,14 +853,14 @@ fn subagent_entries(subagents: &[SubagentSnapshot]) -> Vec<EnvironmentEntry> {
 /// this crate stays backend-agnostic (see the crate-level dependency
 /// direction note) and these two names are effectively part of the wire
 /// contract, like `TASK_TOOL_NAME` elsewhere.
-const COMPUTER_READ_TOOL_NAME: &str = "computer_read";
-const COMPUTER_ACT_TOOL_NAME: &str = "computer_act";
+const COMPUTER_READ_TOOL_NAME: &str = "ComputerRead";
+const COMPUTER_ACT_TOOL_NAME: &str = "ComputerAct";
 
 /// Gated on real activity, like [`subagent_entries`]: a compact one-row
-/// summary only while a `computer_read`/`computer_act` tool call is actually
+/// summary only while a `ComputerRead`/`ComputerAct` tool call is actually
 /// `Running` in the current session's transcript - empty (no stub row)
 /// otherwise. Shows the target app when the most recent call carried one
-/// (currently only `computer_read`'s `app_state` action does; see
+/// (currently only `ComputerRead`'s `app_state` action does; see
 /// `engine_backend::computer_tool_summary`).
 fn computer_use_entries(
     state: &crate::ZodeAppState,
@@ -1116,7 +1116,7 @@ fn web_activity_entry(id: &str, label: &str, count: u32) -> EnvironmentEntry {
 /// (`"{name} {key}={value}"`, produced by
 /// `zode_app_runtime::engine_backend::safe_tool_summary`) - the same
 /// re-parsing trick `tool_card::action_presentation` uses to recover
-/// `computer_read`/`computer_act`'s action from its summary. `ToolCall`
+/// `ComputerRead`/`ComputerAct`'s action from its summary. `ToolCall`
 /// carries no structured path/url field, only this display string, so this
 /// is the only way to recover it downstream of the wire boundary.
 fn tool_summary_value(tool: &ToolCall) -> Option<&str> {

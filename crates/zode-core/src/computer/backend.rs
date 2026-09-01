@@ -21,9 +21,9 @@ pub struct AppInfo {
     pub frontmost: bool,
 }
 
-/// Result of a `computer_read` `app_state` call: a ref-annotated outline of
+/// Result of a `ComputerRead` `app_state` call: a ref-annotated outline of
 /// the target app's accessibility tree plus the generation token that
-/// subsequent `computer_act` calls must echo back.
+/// subsequent `ComputerAct` calls must echo back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub generation: u64,
@@ -58,7 +58,7 @@ pub enum ComputerError {
     /// NOT a hard failure — per the doc, tools surface this as a retryable
     /// result telling the model to call again, not as a terminal error.
     PermissionPending(String),
-    /// `computer_act` was called with a generation older than the backend's
+    /// `ComputerAct` was called with a generation older than the backend's
     /// current one: the read that produced the ref/coords is stale.
     StaleGeneration { current: u64 },
     /// Requested app or element could not be found.
@@ -75,7 +75,7 @@ impl fmt::Display for ComputerError {
             ComputerError::PermissionPending(msg) => write!(f, "permission pending: {msg}"),
             ComputerError::StaleGeneration { current } => write!(
                 f,
-                "stale generation: current state is generation {current}; call computer_read \
+                "stale generation: current state is generation {current}; call ComputerRead \
                  app_state again before acting"
             ),
             ComputerError::NotFound(msg) => write!(f, "not found: {msg}"),

@@ -57,9 +57,9 @@ mod tests {
     fn perm_flags_round_trip() {
         let session = ComputerSession::new(Arc::new(MockBackend::default()));
         let flag = Arc::new(AtomicBool::new(true));
-        session.register_perm_flag("computer_act", flag.clone());
+        session.register_perm_flag("ComputerAct", flag.clone());
         let flags = session.perm_flags();
-        assert_eq!(flags[0].0, "computer_act");
+        assert_eq!(flags[0].0, "ComputerAct");
         assert!(flags[0].1.load(Ordering::Relaxed));
     }
 }

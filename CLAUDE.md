@@ -22,20 +22,31 @@ cargo deny check                        # Licenses / advisories / bans
 
 Zode is an AI coding CLI in Rust. It consumes the `agent` runtime
 (`vendor/agent` submodule, shared with OpenPencil) and adds the terminal
-product layer. It is a Cargo workspace of three crates:
+product layer, the app-server for external clients, and a native desktop
+app. It is a Cargo workspace of:
 
 ```text
 zode/
 ├── vendor/agent/          agent-rs submodule (agent + agent-tools-code crates)
+├── vendor/jian|casement/  desktop-app UI framework submodules
 └── crates/
     ├── zode/              bin: arg parsing, headless modes (-p / --no-tui), dispatch
     ├── zode-core/         UI-agnostic: config, engine, tools, commands, history,
-    │                      sandbox, skills, mcp, cost, instructions, approvals
-    └── zode-tui/          ratatui chrome: app loop, chat, dialogs, themes, tabs
+    │                      sandbox, skills, mcp, cost, instructions, approvals,
+    │                      browser/desktop (a11y) control, computer use (AX+CGEvent
+    │                      +ScreenCaptureKit `computer_*` tools), evolution, skins
+    ├── zode-tui/          ratatui chrome: app loop, chat, dialogs, themes, tabs
+    ├── zode-app-server*/  codex-style JSON-RPC app server (stdio + ws) + protocol
+    ├── zode-app-model/    desktop app UI state model (reducer + transcript)
+    ├── zode-app-runtime/  desktop app engine hosting + session persistence
+    ├── zode-app-ui/       desktop app immediate-mode widgets (jian renderer)
+    ├── zode-app/          native desktop app bin (`Zode.app`); see docs/zode-app.md
+    └── cordis-rs/         fiber/plugin harness behind the pluggable UI layer
 ```
 
-Dependency direction: `zode` → `zode-tui` → `zode-core` → `vendor/agent`.
-`zode-core` never depends on the TUI or the binary.
+Dependency direction: `zode` → `zode-tui` → `zode-core` → `vendor/agent`;
+`zode-app` → `zode-app-ui`/`zode-app-runtime`/`zode-app-model` → `zode-core`.
+`zode-core` never depends on the TUI, the app crates, or the binary.
 
 ### Key design points
 

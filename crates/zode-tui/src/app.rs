@@ -15572,6 +15572,7 @@ mod tests {
             committed_output: 0,
             turn_input: 0,
             turn_output: 0,
+            final_output: None,
         }];
         assert!(app.has_hud_subagent_rows(), "a recent finisher still shows");
         app.subagents[0].finished_at =

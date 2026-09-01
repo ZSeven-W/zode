@@ -62,8 +62,8 @@ const KILL_SHELL_TOOL_NAME: &str = "KillShell";
 /// `zode_core::computer::tools`. Both get a structured summary (built from
 /// `action` + target, not a generic `path=`/`url=` guess) and, on a
 /// `permission_pending` result, an actionable detail hint.
-const COMPUTER_READ_TOOL_NAME: &str = "computer_read";
-const COMPUTER_ACT_TOOL_NAME: &str = "computer_act";
+const COMPUTER_READ_TOOL_NAME: &str = "ComputerRead";
+const COMPUTER_ACT_TOOL_NAME: &str = "ComputerAct";
 
 /// Surfaces the computer-use "permission_pending" retry hint (see
 /// docs/proposals/computer-use.md §2) as tool-call detail text, so the
@@ -347,7 +347,7 @@ fn safe_tool_summary(name: &str, input: &serde_json::Value) -> String {
     name.to_owned()
 }
 
-/// Builds a `computer_read`/`computer_act` summary from the tool's own
+/// Builds a `ComputerRead`/`ComputerAct` summary from the tool's own
 /// `action` field plus whatever target it carries (`element`, `x`/`y`,
 /// `text`, `key`), instead of the generic `path=`/`url=`/`query=` guess —
 /// see `zode_core::computer::tools::{ComputerReadTool, ComputerActTool}`'s

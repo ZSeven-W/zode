@@ -567,6 +567,7 @@ fn updated_provider_entry(
     if let Some(legacy_model) = entry.model.take() {
         let legacy_override = ModelOverride {
             context_window: entry.context_window.take(),
+            profile: entry.profile.take(),
             max_output_tokens: entry.max_output_tokens.take(),
             supports_images: entry.supports_images.take(),
             input_price: entry.input_price.take(),

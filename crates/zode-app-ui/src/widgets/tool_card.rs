@@ -140,8 +140,8 @@ const TASK_TOOL_NAME: &str = "Task";
 /// `zode_core::computer::tools`. Matched exactly (not by the fuzzy
 /// substring scan below) so the card can show a real per-action label
 /// (`点击目标` / `输入文本` / …) instead of the generic "使用工具" fallback.
-const COMPUTER_READ_TOOL_NAME: &str = "computer_read";
-const COMPUTER_ACT_TOOL_NAME: &str = "computer_act";
+const COMPUTER_READ_TOOL_NAME: &str = "ComputerRead";
+const COMPUTER_ACT_TOOL_NAME: &str = "ComputerAct";
 
 fn action_presentation(tool: &ToolCall, tone: ToolTone) -> (String, SemanticIcon) {
     if tool.name == TASK_TOOL_NAME {
@@ -251,7 +251,7 @@ fn task_label(tool: &ToolCall, tone: ToolTone) -> String {
     }
 }
 
-/// Builds the `computer_read`/`computer_act` card's header label from the
+/// Builds the `ComputerRead`/`ComputerAct` card's header label from the
 /// tool's own structured summary (`"<action> [app=…|element=…|at=…|text=…
 /// |key=…]"`, set by `engine_backend::computer_tool_summary`), so the card
 /// reads as a real per-action verb ("点击目标" / "输入文本" / …) instead of

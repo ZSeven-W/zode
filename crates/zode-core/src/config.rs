@@ -128,6 +128,8 @@ pub fn canonical_tool_name(name: &str) -> &str {
         "browser_read" => "BrowserRead",
         "browser_tabs" => "BrowserTabs",
         "browser_upload" => "BrowserUpload",
+        "computer_act" => "ComputerAct",
+        "computer_read" => "ComputerRead",
         "define_agent" => "DefineAgent",
         "define_workflow" => "DefineWorkflow",
         "desktop_act" => "DesktopAct",
@@ -688,7 +690,7 @@ pub struct ComputerConfig {
     pub allowed_apps: Vec<String>,
     /// When true, `allowed_apps` is a blanket bypass — any app is allowed
     /// without a per-call approval prompt. Config + desktop UI only in M1
-    /// (see docs/proposals/computer-use.md §1); `computer_act`'s
+    /// (see docs/proposals/computer-use.md §1); `ComputerAct`'s
     /// `PermissionGatedTool` does not yet consult either field, so today's
     /// actual behavior is "always ask", regardless of this value. Defaults
     /// to `true` so the config's stated intent matches that real behavior
@@ -2604,6 +2606,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn project_tool_permissions_ignore_global_config_dir() {
         let cwd = tempfile::tempdir().unwrap();
         let unrelated_global = tempfile::tempdir().unwrap();

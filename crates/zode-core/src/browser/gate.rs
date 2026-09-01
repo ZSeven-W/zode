@@ -290,7 +290,7 @@ mod tests {
     #[async_trait::async_trait]
     impl agent::tool::Tool for EchoInput {
         fn name(&self) -> &str {
-            "BrowserAct"
+            self.0
         }
         fn description(&self) -> &str {
             "t"
@@ -329,7 +329,7 @@ mod tests {
             s.lease().await.unwrap();
         } // boot backend so url hint resolves
         let t = browser_gated_with_store(
-            Arc::new(EchoInput("browser_act")),
+            Arc::new(EchoInput("BrowserAct")),
             gate.clone(),
             s,
             SiteAuthStore::in_memory(),
@@ -356,7 +356,7 @@ mod tests {
         let gate = CapturingGate::answering(Approval::Deny);
         let s = session(); // session-wide target stays managed
         let t = browser_gated_as(
-            Arc::new(EchoInput("browser_act")),
+            Arc::new(EchoInput("BrowserAct")),
             gate.clone(),
             s,
             Some(crate::browser::BrowserTarget::Bridge),
@@ -371,7 +371,7 @@ mod tests {
         let gate = CapturingGate::answering(Approval::AllowAlways);
         let s = session();
         let t = browser_gated_with_store(
-            Arc::new(EchoInput("browser_act")),
+            Arc::new(EchoInput("BrowserAct")),
             gate.clone(),
             s.clone(),
             SiteAuthStore::in_memory(),
@@ -388,7 +388,7 @@ mod tests {
     async fn deny_is_an_error() {
         let gate = CapturingGate::answering(Approval::Deny);
         let t = browser_gated_with_store(
-            Arc::new(EchoInput("browser_act")),
+            Arc::new(EchoInput("BrowserAct")),
             gate,
             session(),
             SiteAuthStore::in_memory(),
@@ -406,7 +406,7 @@ mod tests {
             s.lease().await.unwrap();
         } // current page is https://example.test/
         let t = browser_gated_with_store(
-            Arc::new(EchoInput("browser_act")),
+            Arc::new(EchoInput("BrowserAct")),
             gate.clone(),
             s.clone(),
             store.clone(),
@@ -417,7 +417,7 @@ mod tests {
             .unwrap();
         assert_eq!(gate.prompts(), 1);
         assert!(store.is_granted(
-            "browser_act",
+            "BrowserAct",
             &Origin::parse("https://example.test").unwrap()
         ));
         assert!(
@@ -436,7 +436,7 @@ mod tests {
     async fn site_grant_does_not_cover_another_origin_or_another_tool() {
         let store = SiteAuthStore::in_memory();
         store.grant(
-            "browser_act",
+            "BrowserAct",
             &Origin::parse("https://example.test").unwrap(),
         );
         let s = session();
@@ -447,7 +447,7 @@ mod tests {
         // Granted origin + granted tool: allowed without a prompt.
         let act_gate = CapturingGate::answering(Approval::Deny);
         let act = browser_gated_with_store(
-            Arc::new(EchoInput("browser_act")),
+            Arc::new(EchoInput("BrowserAct")),
             act_gate.clone(),
             s.clone(),
             store.clone(),
@@ -460,7 +460,7 @@ mod tests {
         // Same origin, different tool: browser_eval is gated separately.
         let eval_gate = CapturingGate::answering(Approval::Deny);
         let eval = browser_gated_with_store(
-            Arc::new(EchoInput("browser_eval")),
+            Arc::new(EchoInput("BrowserEval")),
             eval_gate.clone(),
             s.clone(),
             store.clone(),
@@ -472,7 +472,7 @@ mod tests {
         let fresh = session();
         let nav_gate = CapturingGate::answering(Approval::Deny);
         let nav = browser_gated_with_store(
-            Arc::new(EchoInput("browser_act")),
+            Arc::new(EchoInput("BrowserAct")),
             nav_gate.clone(),
             fresh,
             store.clone(),
@@ -496,7 +496,7 @@ mod tests {
             s.lease().await.unwrap();
         }
         let t = browser_gated_with_store(
-            Arc::new(EchoInput("browser_act")),
+            Arc::new(EchoInput("BrowserAct")),
             gate.clone(),
             s,
             store.clone(),
@@ -515,7 +515,7 @@ mod tests {
         // No backend booted: no page URL, and a non-navigate action has no
         // destination either.
         let t = browser_gated_with_store(
-            Arc::new(EchoInput("browser_act")),
+            Arc::new(EchoInput("BrowserAct")),
             gate.clone(),
             session(),
             store.clone(),

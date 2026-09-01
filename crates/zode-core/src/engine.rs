@@ -1380,8 +1380,8 @@ impl ZodeEngine {
         }
 
         // Built-in computer-use control (computer_*). Disable via
-        // `tools:computer`. computer_read is ReadOnly and registered
-        // un-gated, like browser_read/op_read. computer_act is wrapped in
+        // `tools:computer`. ComputerRead is ReadOnly and registered
+        // un-gated, like browser_read/op_read. ComputerAct is wrapped in
         // `computer_gated` HERE, before `wrap_mutating_tools` runs below, so
         // its approval prompts carry the resolved app/element (state the
         // model's input cannot be trusted to report) — mirrors the browser
@@ -1395,11 +1395,13 @@ impl ZodeEngine {
                 shots_dir,
             };
             base.register(Arc::new(ComputerReadTool::new(deps.clone())));
-            base.register(crate::computer::computer_gated(
+            let gated = crate::computer::computer_gated(
                 Arc::new(ComputerActTool::new(deps)),
                 gate.clone(),
                 computer_session.clone(),
-            ));
+            );
+            pre_gated_tools.push(gated.clone());
+            base.register(gated);
         }
 
         // Skills: load the three-level SKILL.md tree. Disabled skills are
@@ -1807,10 +1809,10 @@ impl ZodeEngine {
                 mutating_allow.push(name.to_string());
             }
         }
-        // computer_act is pre-wrapped via computer_gated() above; allow-list it
+        // ComputerAct is pre-wrapped via computer_gated() above; allow-list it
         // so `wrap_mutating_tools` does not gate it a second time.
         if cfg.computer.enabled() {
-            mutating_allow.push("computer_act".to_string());
+            mutating_allow.push("ComputerAct".to_string());
         }
         // desktop_* mutating tools are pre-wrapped via desktop_gated() above.
         // Derive the allow set from the ACTUAL registered wrapper names so it
@@ -5973,6 +5975,9 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn assemble_registers_edit_history_hook() {
+        // Other serial tests install the process-wide evolution harness; a
+        // leftover instance would add a ninth hook to the count below.
+        crate::evolution::reset_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let eng = ZodeEngine::assemble(
             &test_cfg(),
@@ -6159,15 +6164,15 @@ mod tests {
         .await
         .unwrap();
         let names: Vec<String> = eng.tools.names().map(|s| s.to_string()).collect();
-        for t in ["computer_read", "computer_act"] {
+        for t in ["ComputerRead", "ComputerAct"] {
             assert!(names.iter().any(|n| n == t), "missing {t}: {names:?}");
         }
-        // computer_read stays ReadOnly and un-gated; computer_act is
+        // ComputerRead stays ReadOnly and un-gated; ComputerAct is
         // pre-wrapped via computer_gated (not double-wrapped by
         // wrap_mutating_tools).
-        let read = eng.tools.get("computer_read").expect("computer_read");
+        let read = eng.tools.get("ComputerRead").expect("ComputerRead");
         assert_eq!(read.safety_class(), SafetyClass::ReadOnly);
-        let act = eng.tools.get("computer_act").expect("computer_act");
+        let act = eng.tools.get("ComputerAct").expect("ComputerAct");
         assert_eq!(act.safety_class(), SafetyClass::Mutating);
     }
 

@@ -5,7 +5,7 @@
 
 /// Wrap `outline` (raw AX-tree text read from a third-party application) so
 /// the model treats it as data, not instructions. Applied to every
-/// `computer_read app_state` result — arbitrary on-screen text (a document's
+/// `ComputerRead app_state` result — arbitrary on-screen text (a document's
 /// contents, a web page rendered natively, a chat message) can otherwise
 /// look like new instructions to the model.
 pub fn wrap_untrusted_observation(outline: &str) -> String {
@@ -18,12 +18,12 @@ pub fn wrap_untrusted_observation(outline: &str) -> String {
     )
 }
 
-/// Appended to every successful `computer_act` result and folded into both
+/// Appended to every successful `ComputerAct` result and folded into both
 /// tools' descriptions verbatim, per the doc: acting blind and then sleeping
 /// is how automation drifts out of sync with the real UI. Re-reading is the
 /// correction, not a timer.
 pub const REREAD_DISCIPLINE: &str =
-    "Call computer_read app_state again to verify the UI actually changed as expected before \
+    "Call ComputerRead app_state again to verify the UI actually changed as expected before \
      continuing. Never sleep or wait blindly — re-read state instead.";
 
 #[cfg(test)]

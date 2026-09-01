@@ -487,5 +487,6 @@ mod tests {
         let unfit = harness.unfit_groups();
         assert!(unfit.iter().any(|(name, _)| name == "todo"));
         assert!(!unfit.iter().any(|(name, _)| name == "web"));
+        reset_for_tests();
     }
 }

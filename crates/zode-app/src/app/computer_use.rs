@@ -10,7 +10,7 @@
 //!
 //! Scope note: this wave reads and writes `computer.*` config plus reports
 //! live permission grant state. It does not enforce `allowedApps`/`anyApp`
-//! anywhere - that consult belongs in the `computer_act` approval gate and
+//! anywhere - that consult belongs in the `ComputerAct` approval gate and
 //! is tracked as a follow-up (see `zode_core::config::ComputerConfig::any_app`).
 
 use zode_app_model::{
