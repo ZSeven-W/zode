@@ -38,6 +38,24 @@ ignore = [
   # pinned casement Wayland CSD stack through sctk-adwaita -> ab_glyph ->
   # owned_ttf_parser; remove this once casement moves to a maintained parser.
   "RUSTSEC-2026-0192",
+  # chrono is marked unmaintained with no drop-in upgrade. Used directly by
+  # zode-core / zode-tui and transitively via rmcp; re-evaluate when migrating
+  # timestamp handling to jiff or time.
+  "RUSTSEC-2026-0543",
+  # rmcp 1.7.0 Streamable HTTP client unbounded response buffering requires
+  # breaking upgrade to rmcp >= 3.9.0; pinned by vendored agent crate.
+  # Re-evaluate when agent upgrades rmcp.
+  "RUSTSEC-2026-0462",
+  # lru 0.12.5 LruCache::pop() panic-safety unsoundness (lru 0.18.x is already
+  # updated to >= 0.18.5). Still pulled transitively by ratatui; keys in
+  # ratatui's cache do not panic on Drop. Re-evaluate when ratatui bumps lru.
+  "RUSTSEC-2026-0253",
+  # zvariant / zbus_names / zvariant_derive were merged into zbus 6.0 and
+  # marked unmaintained as standalone crates. Still pulled transitively via
+  # zbus 5.x (accesskit_unix / atspi / rfd); remove once those adopt zbus 6.
+  "RUSTSEC-2026-0370",
+  "RUSTSEC-2026-0371",
+  "RUSTSEC-2026-0372",
 ]
 
 [licenses]

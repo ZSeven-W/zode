@@ -301,9 +301,11 @@ const fn bundle_identifier(application: ExternalApplication) -> &'static str {
 mod tests {
     use std::fs;
 
+    #[cfg(target_os = "macos")]
+    use super::scan_installed_application_catalog;
     use super::{
-        resolve_application_bundle_from_roots, scan_installed_application_catalog,
-        scan_installed_application_catalog_with, scan_installed_applications,
+        resolve_application_bundle_from_roots, scan_installed_application_catalog_with,
+        scan_installed_applications,
     };
     use zode_app_model::ExternalApplication;
 
