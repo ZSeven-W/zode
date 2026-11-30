@@ -76,8 +76,8 @@ fn offscreen_accepts_the_snapshot_font_family() {
 
 #[test]
 fn snapshot_font_assets_use_a_repository_private_family() {
-    let regular = jian_skia::parse_imported_font_meta(SNAPSHOT_REGULAR).unwrap();
-    let semibold = jian_skia::parse_imported_font_meta(SNAPSHOT_SEMIBOLD).unwrap();
+    let regular = jian_text::parse_font_meta(SNAPSHOT_REGULAR).unwrap();
+    let semibold = jian_text::parse_font_meta(SNAPSHOT_SEMIBOLD).unwrap();
 
     assert_eq!(regular.family, SNAPSHOT_FAMILY);
     assert_eq!(semibold.family, SNAPSHOT_FAMILY);
@@ -109,19 +109,50 @@ fn snapshot_font_manifest_covers_visible_app_sources() {
 
 #[test]
 fn snapshot_font_assets_cover_the_checked_in_manifest() {
-    let manager = skia_safe::FontMgr::new();
-    for (name, bytes) in [
-        ("regular", SNAPSHOT_REGULAR),
-        ("semibold", SNAPSHOT_SEMIBOLD),
+    use jian_core::layout::measure::{FontStyleKind, StyledRun};
+    use jian_text::{FontSystem, ParagraphSpec, TextAlign, TextShaper};
+
+    for (name, bytes, weight) in [
+        ("regular", SNAPSHOT_REGULAR, 400u16),
+        ("semibold", SNAPSHOT_SEMIBOLD, 600u16),
     ] {
-        let typeface = manager
-            .new_from_data(bytes, None)
-            .unwrap_or_else(|| panic!("{name} snapshot font must parse"));
-        let missing = SNAPSHOT_GLYPHS
-            .chars()
-            .filter(|character| !character.is_whitespace())
-            .filter(|character| typeface.unichar_to_glyph(*character as i32) == 0)
-            .collect::<String>();
+        let mut font_system = FontSystem::bundled_only();
+        font_system
+            .register_font_bytes(bytes.to_vec())
+            .unwrap_or_else(|err| panic!("{name} snapshot font must parse: {err}"));
+        let mut shaper = TextShaper::new();
+        let mut missing = String::new();
+        for character in SNAPSHOT_GLYPHS.chars().filter(|ch| !ch.is_whitespace()) {
+            let mut buf = [0u8; 4];
+            let text = character.encode_utf8(&mut buf);
+            let runs = [StyledRun {
+                text,
+                font_family: Some(SNAPSHOT_FAMILY),
+                font_size: 16.0,
+                font_weight: weight,
+                font_style: FontStyleKind::Normal,
+                letter_spacing: 0.0,
+            }];
+            let layout = shaper.shape(
+                &mut font_system,
+                &ParagraphSpec {
+                    runs: &runs,
+                    line_height: 0.0,
+                    max_width: None,
+                    align: TextAlign::Start,
+                    quantize: false,
+                },
+            );
+            let has_non_notdef = layout
+                .lines()
+                .iter()
+                .flat_map(|line| line.runs.iter())
+                .flat_map(|run| run.glyphs.iter())
+                .any(|glyph| glyph.id != 0);
+            if !has_non_notdef {
+                missing.push(character);
+            }
+        }
         assert!(
             missing.is_empty(),
             "{name} snapshot font is missing manifest glyphs: {missing}"

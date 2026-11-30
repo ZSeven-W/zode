@@ -29,8 +29,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: install skia text dependencies
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap fonts-noto-cjk libfontconfig1-dev libfreetype6-dev
+      - name: install Linux wgpu and fontconfig dependencies
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap fonts-noto-cjk pkg-config libfontconfig1-dev mesa-vulkan-drivers libvulkan1
       - name: enable bubblewrap user namespaces
         run: |
           if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
@@ -101,9 +101,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: snapshot-verify-${{ matrix.platform }}
-      - name: Install Linux Skia text dependencies
+      - name: Install Linux wgpu and fontconfig dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev mesa-vulkan-drivers libvulkan1
       - name: Verify checked-in desktop screenshot goldens
         run: cargo test --locked -p zode-app --test snapshots
 
@@ -160,9 +160,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: snapshot-${{ matrix.platform }}
-      - name: Install Linux Skia text dependencies
+      - name: Install Linux wgpu and fontconfig dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev mesa-vulkan-drivers libvulkan1
       - name: Generate platform screenshot goldens
         env:
           ZODE_UPDATE_SNAPSHOTS: "1"

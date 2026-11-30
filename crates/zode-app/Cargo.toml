@@ -18,11 +18,10 @@ zode-node-protocol = { path = "../zode-node-protocol" }
 zode-core = { path = "../zode-core" }
 jian-core = { workspace = true }
 jian-widgets = { workspace = true }
-jian-skia = { workspace = true }
-skia-safe = { workspace = true }
+jian-gpu = { workspace = true }
+jian-render = { workspace = true }
+jian-text = { workspace = true }
 casement = { workspace = true }
-glutin = { workspace = true }
-softbuffer = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 futures-core = { workspace = true }

@@ -72,10 +72,11 @@ fn unsafe_is_confined_to_explicit_platform_adapter_modules() {
     );
     assert!(adapter.contains("accesskit_macos::SubclassingAdapter::new"));
     assert!(presenter.contains("#[cfg(target_os = \"macos\")]\n#[allow(unsafe_code)]\nmod macos;"));
+    assert!(presenter.contains("#[allow(unsafe_code)]\nmod wgpu;"));
     assert_eq!(
         presenter.matches("#[allow(unsafe_code)]").count(),
-        1,
-        "only the macOS presenter adapter may opt out within presenter",
+        2,
+        "only the macOS and wgpu presenter adapters may opt out within presenter",
     );
 }
 

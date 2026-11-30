@@ -7,7 +7,8 @@ use crate::render::RasterSurface;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod macos;
-mod softbuffer;
+#[allow(unsafe_code)]
+mod wgpu;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PresentationFrame {
@@ -48,7 +49,7 @@ impl PresentationFrame {
 pub(crate) enum LivePresenter {
     #[cfg(target_os = "macos")]
     MacMaterial(macos::MacMaterialPresenter),
-    Softbuffer(softbuffer::SoftbufferPresenter),
+    Wgpu(Box<wgpu::WgpuPresenter>),
 }
 
 impl LivePresenter {
@@ -58,17 +59,23 @@ impl LivePresenter {
             let native = macos::MacMaterialPresenter::new(window.clone()).map(Self::MacMaterial);
             fallback_on_error(
                 native,
-                || softbuffer::SoftbufferPresenter::new(window).map(Self::Softbuffer),
+                || {
+                    wgpu::WgpuPresenter::new(window)
+                        .map(Box::new)
+                        .map(Self::Wgpu)
+                },
                 |error| {
                     eprintln!(
-                        "zode-app: native macOS material presenter is unavailable; using softbuffer: {error}"
+                        "zode-app: native macOS material presenter is unavailable; using wgpu: {error}"
                     );
                 },
             )
         }
         #[cfg(not(target_os = "macos"))]
         {
-            softbuffer::SoftbufferPresenter::new(window).map(Self::Softbuffer)
+            wgpu::WgpuPresenter::new(window)
+                .map(Box::new)
+                .map(Self::Wgpu)
         }
     }
 
@@ -76,7 +83,7 @@ impl LivePresenter {
         match self {
             #[cfg(target_os = "macos")]
             Self::MacMaterial(_) => true,
-            Self::Softbuffer(_) => false,
+            Self::Wgpu(_) => false,
         }
     }
 
@@ -88,7 +95,7 @@ impl LivePresenter {
         match self {
             #[cfg(target_os = "macos")]
             Self::MacMaterial(presenter) => presenter.present(raster, frame),
-            Self::Softbuffer(presenter) => presenter.present(raster, frame),
+            Self::Wgpu(presenter) => presenter.present(raster, frame),
         }
     }
 }

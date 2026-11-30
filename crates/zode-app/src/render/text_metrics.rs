@@ -1,4 +1,8 @@
 use jian_core::layout::measure::{FontStyleKind, MeasureBackend, MeasureRequest, StyledRun};
+use jian_text::{
+    font_generation, FontSystem, GlyphRasterizer, JianMeasure, ParagraphSpec, RasterRequest,
+    SubpixelBin, TextAlign, TextShaper,
+};
 use jian_widgets::TextMetrics;
 
 #[derive(Debug)]
@@ -31,8 +35,10 @@ impl CachedTextMetrics {
 const MAX_CACHE_ENTRIES: usize = 512;
 
 pub(super) struct TextMetricsEngine {
-    fonts: jian_skia::FontResolver,
-    paragraph: jian_skia::SkiaMeasure,
+    font_system: FontSystem,
+    shaper: TextShaper,
+    rasterizer: GlyphRasterizer,
+    paragraph: JianMeasure,
     cache: Vec<CachedTextMetrics>,
     font_generation: u64,
 }
@@ -40,23 +46,46 @@ pub(super) struct TextMetricsEngine {
 impl TextMetricsEngine {
     pub(super) fn new() -> Self {
         Self {
-            fonts: jian_skia::FontResolver::new(skia_safe::FontMgr::new()),
-            paragraph: jian_skia::SkiaMeasure::new(),
+            font_system: FontSystem::new(),
+            shaper: TextShaper::new(),
+            rasterizer: GlyphRasterizer::new(),
+            paragraph: JianMeasure::new(),
             cache: Vec::new(),
-            font_generation: jian_skia::font_generation(),
+            font_generation: font_generation(),
         }
     }
 
     pub(super) fn measure_width(
-        &self,
+        &mut self,
         text: &str,
         font_size: f32,
         family: Option<&str>,
         weight: u16,
         italic: bool,
     ) -> f32 {
-        self.fonts
-            .measure_text(text, font_size, family, weight, italic)
+        self.refresh_cache_generation();
+        if text.is_empty() {
+            return 0.0;
+        }
+        let runs = [StyledRun {
+            text,
+            font_family: family,
+            font_size: sanitize_size(font_size),
+            font_weight: weight,
+            font_style: if italic {
+                FontStyleKind::Italic
+            } else {
+                FontStyleKind::Normal
+            },
+            letter_spacing: 0.0,
+        }];
+        self.paragraph
+            .measure(&MeasureRequest {
+                runs: &runs,
+                line_height: 0.0,
+                max_width: None,
+            })
+            .width
     }
 
     pub(super) fn measure(
@@ -93,26 +122,28 @@ impl TextMetricsEngine {
     }
 
     fn refresh_cache_generation(&mut self) {
-        let generation = jian_skia::font_generation();
+        let generation = font_generation();
         if generation != self.font_generation {
+            self.font_system = FontSystem::new();
+            self.paragraph = JianMeasure::new();
             self.cache.clear();
             self.font_generation = generation;
         }
     }
 
     fn compute(
-        &self,
+        &mut self,
         text: &str,
         font_size: f32,
         family: Option<&str>,
         weight: u16,
         italic: bool,
     ) -> TextMetrics {
-        let width = self.measure_width(text, font_size, family, weight, italic);
+        let size = sanitize_size(font_size);
         let runs = [StyledRun {
-            text,
+            text: if text.is_empty() { " " } else { text },
             font_family: family,
-            font_size,
+            font_size: size,
             font_weight: weight,
             font_style: if italic {
                 FontStyleKind::Italic
@@ -126,8 +157,9 @@ impl TextMetricsEngine {
             line_height: 0.0,
             max_width: None,
         });
+        let width = if text.is_empty() { 0.0 } else { line.width };
         let Some((ink_top, ink_bottom)) =
-            self.baseline_relative_ink_bounds(text, font_size, family, weight, italic)
+            self.baseline_relative_ink_bounds(text, size, family, weight, italic)
         else {
             return TextMetrics {
                 width,
@@ -148,39 +180,64 @@ impl TextMetricsEngine {
     }
 
     fn baseline_relative_ink_bounds(
-        &self,
+        &mut self,
         text: &str,
         font_size: f32,
         family: Option<&str>,
         weight: u16,
         italic: bool,
     ) -> Option<(f32, f32)> {
+        if text.chars().all(char::is_whitespace) {
+            return None;
+        }
+        let runs = [StyledRun {
+            text,
+            font_family: family,
+            font_size,
+            font_weight: weight,
+            font_style: if italic {
+                FontStyleKind::Italic
+            } else {
+                FontStyleKind::Normal
+            },
+            letter_spacing: 0.0,
+        }];
+        let layout = self.shaper.shape(
+            &mut self.font_system,
+            &ParagraphSpec {
+                runs: &runs,
+                line_height: 0.0,
+                max_width: None,
+                align: TextAlign::Start,
+                quantize: false,
+            },
+        );
         let mut ink_top = f32::INFINITY;
         let mut ink_bottom = f32::NEG_INFINITY;
-        for segment in self.fonts.segment_text(text, family, weight, italic) {
-            if segment.text.chars().all(char::is_whitespace) {
-                continue;
-            }
-            let mut font = skia_safe::Font::new(&segment.typeface, font_size);
-            if segment.synthetic_italic {
-                font.set_skew_x(jian_skia::SYNTHETIC_ITALIC_SKEW);
-            }
-            let mut found_outline = false;
-            for glyph in font.str_to_glyphs_vec(&segment.text) {
-                let Some(path) = font.get_path(glyph) else {
-                    continue;
-                };
-                let bounds = path.compute_tight_bounds();
-                if valid_vertical_bounds(bounds) {
-                    ink_top = ink_top.min(bounds.top);
-                    ink_bottom = ink_bottom.max(bounds.bottom);
-                    found_outline = true;
+        for line in layout.lines() {
+            for shaped_run in &line.runs {
+                for glyph in &shaped_run.glyphs {
+                    let req = RasterRequest {
+                        font: &shaped_run.font,
+                        glyph_id: glyph.id,
+                        font_size: shaped_run.font_size,
+                        normalized_coords: &shaped_run.normalized_coords,
+                        synthetic_bold: shaped_run.synthetic_bold,
+                        synthetic_italic_skew: shaped_run.synthetic_italic_skew,
+                        subpixel_bin: SubpixelBin::Zero,
+                        hint: false,
+                    };
+                    let Ok(raster) = self.rasterizer.rasterize(&req) else {
+                        continue;
+                    };
+                    if raster.height == 0 {
+                        continue;
+                    }
+                    let top = -(raster.top as f32);
+                    let bottom = top + raster.height as f32;
+                    ink_top = ink_top.min(top);
+                    ink_bottom = ink_bottom.max(bottom);
                 }
-            }
-            if !found_outline {
-                let (_, bounds) = font.measure_str(&segment.text, None);
-                ink_top = ink_top.min(bounds.top);
-                ink_bottom = ink_bottom.max(bounds.bottom);
             }
         }
         (ink_top.is_finite() && ink_bottom.is_finite() && ink_bottom >= ink_top)
@@ -193,9 +250,10 @@ impl TextMetricsEngine {
     }
 }
 
-fn valid_vertical_bounds(bounds: skia_safe::Rect) -> bool {
-    bounds.top.is_finite()
-        && bounds.bottom.is_finite()
-        && bounds.bottom >= bounds.top
-        && bounds.height() > 0.0
+fn sanitize_size(font_size: f32) -> f32 {
+    if font_size.is_finite() && font_size > 0.0 {
+        font_size
+    } else {
+        12.0
+    }
 }

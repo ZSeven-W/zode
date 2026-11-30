@@ -1,4 +1,4 @@
-use jian_widgets::Rect;
+use jian_widgets::{Color, Rect};
 use thiserror::Error;
 use zode_app_model::ZodeAppState;
 use zode_app_ui::{Insets, WorkspaceShell};
@@ -11,7 +11,7 @@ pub enum RenderError {
     InvalidDimensions,
     #[error("physical snapshot dimensions exceed the supported range")]
     DimensionsTooLarge,
-    #[error("Skia could not encode the snapshot as PNG")]
+    #[error("could not encode the snapshot as PNG")]
     PngEncode,
 }
 
@@ -42,18 +42,17 @@ pub fn render_offscreen_with_fonts(
     let physical_height = physical_extent(height, scale)?;
     let font_family_override = snapshot_font_family(&fonts);
     if font_family_override.is_some() {
-        jian_skia::register_bundled_fonts(fonts);
+        let _ = jian_text::register_bundled_fonts(fonts);
     }
 
     let mut surface = RasterSurface::new(physical_width, physical_height)?;
-    let canvas = surface.canvas();
-    canvas.clear(skia_safe::Color::WHITE);
-    canvas.scale((scale, scale));
+    surface.clear(Color::WHITE);
+    surface.set_scale(scale);
 
     let theme = crate::preferences::theme_for_state(state);
     {
         let mut backend = NativeBackend::with_font_family(scale, font_family_override);
-        let mut painter = FramePainter::new(&mut backend, canvas);
+        let mut painter = FramePainter::new(&mut backend, &mut surface);
         WorkspaceShell::paint(
             &mut painter,
             Rect::xywh(0.0, 0.0, width as f32, height as f32),
@@ -67,7 +66,9 @@ pub fn render_offscreen_with_fonts(
 
 fn snapshot_font_family(fonts: &[Vec<u8>]) -> Option<String> {
     fonts.iter().find_map(|bytes| {
-        jian_skia::parse_imported_font_meta(bytes).map(|metadata| metadata.family)
+        jian_text::parse_font_meta(bytes)
+            .ok()
+            .map(|metadata| metadata.family)
     })
 }
 

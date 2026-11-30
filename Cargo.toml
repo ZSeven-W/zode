@@ -85,11 +85,10 @@ vt100 = "0.15"
 
 jian-core = { path = "vendor/jian/crates/jian-core", version = "0.0.1" }
 jian-widgets = { path = "vendor/jian/crates/jian-widgets", version = "0.0.1" }
-jian-skia = { path = "vendor/jian/crates/jian-skia", version = "0.0.1", features = ["textlayout"] }
-skia-safe = "0.97.0"
+jian-gpu = { path = "vendor/jian/crates/jian-gpu", version = "0.0.1" }
+jian-render = { path = "vendor/jian/crates/jian-render", version = "0.0.1" }
+jian-text = { path = "vendor/jian/crates/jian-text", version = "0.0.1" }
 casement = { path = "vendor/casement", version = "0.30.13" }
-glutin = "0.32"
-softbuffer = "0.4"
 accesskit = "0.24"
 # accesskit_winit hard-depends on crates.io winit, whose Window types are
 # incompatible with the casement fork. Platform adapters avoid a second winit.
@@ -125,10 +124,13 @@ opt-level = 2
 [profile.dev.package.jian-widgets]
 opt-level = 2
 
-[profile.dev.package.jian-skia]
+[profile.dev.package.jian-gpu]
 opt-level = 2
 
-[profile.dev.package.softbuffer]
+[profile.dev.package.jian-render]
+opt-level = 2
+
+[profile.dev.package.jian-text]
 opt-level = 2
 
 [profile.release]

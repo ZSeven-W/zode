@@ -66,7 +66,10 @@ impl PixelBounds {
 
 #[test]
 fn centered_controls_use_visible_glyph_bounds_at_supported_dpi_scales() {
-    jian_skia::register_bundled_fonts(vec![SNAPSHOT_REGULAR.to_vec(), SNAPSHOT_SEMIBOLD.to_vec()]);
+    let _ = jian_text::register_bundled_fonts(vec![
+        SNAPSHOT_REGULAR.to_vec(),
+        SNAPSHOT_SEMIBOLD.to_vec(),
+    ]);
 
     for scale in [1.0, 1.25, 2.0] {
         let mut backend = NativeBackend::new(scale);
@@ -96,12 +99,11 @@ fn render_centered_control_text(
     let physical_width = (logical_width * scale).round() as u32;
     let physical_height = (logical_height * scale).round() as u32;
     let mut surface = RasterSurface::new(physical_width, physical_height).unwrap();
-    let canvas = surface.canvas();
-    canvas.clear(skia_safe::Color::WHITE);
-    canvas.scale((scale, scale));
+    surface.clear(Color::WHITE);
+    surface.set_scale(scale);
 
     {
-        let mut painter = FramePainter::new(backend, canvas);
+        let mut painter = FramePainter::new(backend, &mut surface);
         TextBox::new(sample.text)
             .with_font_family(SNAPSHOT_FAMILY)
             .with_font_size(sample.font_size)

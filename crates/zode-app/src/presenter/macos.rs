@@ -212,7 +212,7 @@ impl MacMaterialPresenter {
             frame.physical_height,
         ) {
             self.pixel_pool.recycle(pixels);
-            return Err("Skia BGRA framebuffer copy failed".into());
+            return Err("wgpu BGRA framebuffer copy failed".into());
         }
         let image = make_image(
             pixels,
@@ -364,9 +364,7 @@ mod tests {
         let mut reused = pool.take(8);
         assert_eq!(reused.as_ptr(), pointer);
         let mut surface = RasterSurface::new(2, 1).expect("surface");
-        surface
-            .canvas()
-            .clear(skia_safe::Color::from_argb(255, 0x12, 0x34, 0x56));
+        surface.clear(jian_widgets::Color::rgb_u8(0x12, 0x34, 0x56));
 
         assert!(surface.copy_bgra_premultiplied_to(reused.as_mut(), 2, 1));
         assert_eq!(

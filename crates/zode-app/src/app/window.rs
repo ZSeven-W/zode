@@ -30,8 +30,8 @@ use super::DesktopApp;
 /// the last live-resize tick before treating the window as settled.
 const RESIZE_SETTLE_DURATION: Duration = Duration::from_millis(150);
 
-/// The raster surface is allocated to a multiple of this many physical
-/// pixels per axis so a live resize drag does not force a full Skia
+/// The render surface is allocated to a multiple of this many physical
+/// pixels per axis so a live resize drag does not force a full offscreen
 /// reallocation on every intermediate size.
 const RASTER_ALLOCATION_GRANULARITY: u32 = 256;
 
@@ -179,12 +179,10 @@ impl DesktopApp {
         let workspace_hovered = self
             .workspace_hover_excluding_primary_sidebar_preview(self.window_state.cursor_logical);
         let raster = self.raster.as_mut().expect("raster initialized");
-        let canvas = raster.canvas();
-        canvas.reset_matrix();
-        canvas.clear(if native_sidebar_material {
-            skia_safe::Color::TRANSPARENT
+        raster.clear(if native_sidebar_material {
+            jian_widgets::Color::TRANSPARENT
         } else {
-            skia_safe::Color::WHITE
+            jian_widgets::Color::WHITE
         });
         let scale = self.window_state.scale_factor as f32;
         if self.accessibility_tree_dirty {
@@ -196,13 +194,13 @@ impl DesktopApp {
                 self.accessibility_tree_dirty = false;
             }
         }
-        canvas.scale((scale, scale));
+        raster.set_scale(scale);
         let (
             composer_ime_cursor_area,
             branch_search_ime_cursor_area,
             global_search_ime_cursor_area,
         ) = {
-            let mut painter = FramePainter::new(&mut self.renderer, canvas);
+            let mut painter = FramePainter::new(&mut self.renderer, raster);
             let browser_frame = browser_frame_data.as_ref().map(|(image_id, bytes)| {
                 zode_app_ui::BrowserFrameView {
                     image_id: *image_id,

@@ -1,53 +1,25 @@
 use std::{collections::HashMap, sync::Arc};
 
-use jian_core::{
-    geometry::{Point, Rect as JianRect, Size},
-    render::{
-        BorderRadii, DrawOp, GradientStop, ImageSource, LinearGradient, MeshGradient, Paint,
-        RadialGradient, ShaderSpec, ShaderUniform, ShadowSpec, StrokeOp, TextRun,
-    },
-};
-use jian_widgets::{
-    Color, ImageAdjustments, ImageDrawMode, Point2D, Rect, TextLayout, TextMetrics,
-};
-use skia_safe::{canvas::SaveLayerRec, image_filters, BlurStyle, MaskFilter, PaintStyle};
+use jian_core::render::ImageSource;
+#[cfg(test)]
+use jian_core::{geometry::Point, render::TextRun};
+use jian_render::{parse_svg_path, JianTextEngine, PathSeg};
+#[cfg(test)]
+use jian_widgets::Point2D;
+use jian_widgets::{Rect, TextMetrics};
 
 use super::text_metrics::TextMetricsEngine;
 
-#[path = "text_picture_cache.rs"]
-mod text_picture_cache;
-
-use text_picture_cache::TextPictureCache;
-
-const TEXT_PICTURE_CULL_EXTENT: f32 = 1_048_576.0;
-
 /// Upper bound on cached parsed SVG icon paths before the cache is cleared.
-/// Icon sets are small (well under a hundred distinct `d` strings per app),
-/// so this is a generous ceiling that only exists to bound memory if callers
-/// ever feed pathologically many distinct path strings through; re-parsing
-/// on the next call is always a safe fallback.
 const SVG_PATH_CACHE_CAP: usize = 256;
 
 /// Upper bound on distinct `image_id`s cached before least-recently-used
-/// eviction kicks in. Static assets (icons, logos) reuse one id forever and
-/// stay hot under this cap. A live frame stream (the browser spectator
-/// panel - see `browser_panel`) mints a fresh id per decoded frame, since
-/// re-using one id would leave the (content-addressed) skia image cache
-/// permanently stuck on the first frame; without a cap that would grow this
-/// map's raw-byte entries without bound over a long streaming session. Each
-/// entry only holds encoded bytes (the decoded bitmap itself is bounded
-/// separately by jian-skia's own 128 MB `ImageCache`), so the cap just
-/// needs to comfortably exceed the app's static-asset count, which is a
-/// small constant.
+/// eviction kicks in.
 const IMAGE_SOURCE_CACHE_CAP: usize = 256;
 
 struct CachedImageSource {
     key: Arc<str>,
     bytes: Arc<Vec<u8>>,
-    /// Monotonically increasing access tick - bumped on every lookup (hit
-    /// or insert) and used to find the least-recently-used entry once the
-    /// cache is over `IMAGE_SOURCE_CACHE_CAP`. Mirrors jian-skia's own
-    /// `ImageCache` eviction strategy (see `jian-skia/src/image.rs`).
     last_used: u64,
 }
 
@@ -68,23 +40,44 @@ impl CachedImageSource {
     }
 }
 
-/// Canvas-independent renderer state kept across frames for image and shader caches.
+/// Tight 2D bounding box of a parsed or transformed vector path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathBounds {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl PathBounds {
+    pub fn width(self) -> f32 {
+        (self.right - self.left).max(0.0)
+    }
+
+    pub fn height(self) -> f32 {
+        (self.bottom - self.top).max(0.0)
+    }
+
+    #[cfg(test)]
+    pub fn center_x(self) -> f32 {
+        (self.left + self.right) * 0.5
+    }
+
+    #[cfg(test)]
+    pub fn center_y(self) -> f32 {
+        (self.top + self.bottom) * 0.5
+    }
+}
+
+/// Canvas-independent renderer state kept across frames for text, image, and SVG caches.
 pub struct NativeBackend {
-    skia: jian_skia::SkiaBackend,
+    text_engine: Arc<JianTextEngine>,
+    text_engine_generation: u64,
     image_sources: HashMap<u64, CachedImageSource>,
-    /// Next access tick handed to `CachedImageSource::last_used`; see
-    /// `IMAGE_SOURCE_CACHE_CAP`.
     image_tick: u64,
     dpi: f32,
     text_metrics: TextMetricsEngine,
-    text_pictures: TextPictureCache,
-    /// Parsed (untransformed) icon paths keyed by their raw SVG `d` string.
-    /// `skia_safe::utils::parse_path::from_svg` is a string parse that ran
-    /// on every icon draw every frame; the per-call rect/viewbox only affect
-    /// a cheap `with_transform` applied after cache retrieval, so caching
-    /// just the parsed path (shared by both `svg_path` and
-    /// `svg_path_with_viewbox`) captures effectively all of the savings.
-    svg_paths: HashMap<String, skia_safe::Path>,
+    svg_paths: HashMap<String, Vec<PathSeg>>,
     font_family_override: Option<String>,
 }
 
@@ -95,12 +88,12 @@ impl NativeBackend {
 
     pub(crate) fn with_font_family(dpi: f32, font_family_override: Option<String>) -> Self {
         Self {
-            skia: jian_skia::SkiaBackend::new(),
+            text_engine: Arc::new(JianTextEngine::new()),
+            text_engine_generation: jian_text::font_generation(),
             image_sources: HashMap::new(),
             image_tick: 0,
             dpi,
             text_metrics: TextMetricsEngine::new(),
-            text_pictures: TextPictureCache::new(),
             svg_paths: HashMap::new(),
             font_family_override,
         }
@@ -110,77 +103,21 @@ impl NativeBackend {
         self.dpi
     }
 
-    pub fn draw_op(&mut self, canvas: &skia_safe::Canvas, op: &DrawOp) {
-        self.skia.draw_on_canvas(canvas, op);
-    }
-
-    pub fn fill_rect(&mut self, canvas: &skia_safe::Canvas, rect: Rect, color: Color) {
-        self.draw_op(
-            canvas,
-            &DrawOp::Rect {
-                rect: to_jian_rect(rect),
-                paint: solid(color),
-            },
-        );
-    }
-
-    pub fn stroke_rect(
-        &mut self,
-        canvas: &skia_safe::Canvas,
-        rect: Rect,
-        color: Color,
-        width: f32,
-    ) {
-        self.draw_op(
-            canvas,
-            &DrawOp::Rect {
-                rect: to_jian_rect(rect),
-                paint: stroke(color, width),
-            },
-        );
-    }
-
-    pub fn draw_text(&mut self, canvas: &skia_safe::Canvas, layout: &TextLayout, origin: Point2D) {
-        for source in layout.runs() {
-            let run = self.prepare_text_run(source, origin);
-            self.draw_text_run(canvas, &run);
+    pub(crate) fn text_engine(&mut self) -> Arc<JianTextEngine> {
+        let current = jian_text::font_generation();
+        if current != self.text_engine_generation {
+            self.text_engine = Arc::new(JianTextEngine::new());
+            self.text_engine_generation = current;
         }
+        Arc::clone(&self.text_engine)
     }
 
-    fn draw_text_run(&mut self, canvas: &skia_safe::Canvas, run: &TextRun) {
-        let (picture, recorded_x, recorded_y) =
-            if let Some(cached) = self.text_pictures.get(run, self.dpi) {
-                cached
-            } else {
-                let mut recorder = skia_safe::PictureRecorder::new();
-                let cull = skia_safe::Rect::from_xywh(
-                    -TEXT_PICTURE_CULL_EXTENT,
-                    -TEXT_PICTURE_CULL_EXTENT,
-                    TEXT_PICTURE_CULL_EXTENT * 2.0,
-                    TEXT_PICTURE_CULL_EXTENT * 2.0,
-                );
-                let recording_canvas = recorder.begin_recording(cull, false);
-                self.skia
-                    .draw_on_canvas(recording_canvas, &DrawOp::Text(run.clone()));
-                let Some(picture) = recorder.finish_recording_as_picture(None) else {
-                    self.draw_op(canvas, &DrawOp::Text(run.clone()));
-                    return;
-                };
-                self.text_pictures.insert(run, self.dpi, picture.clone());
-                (picture, run.origin.x, run.origin.y)
-            };
-
-        let offset_x = run.origin.x - recorded_x;
-        let offset_y = run.origin.y - recorded_y;
-        if offset_x == 0.0 && offset_y == 0.0 {
-            canvas.draw_picture(&picture, None, None);
-        } else {
-            let matrix = skia_safe::Matrix::translate((offset_x, offset_y));
-            canvas.draw_picture(&picture, Some(&matrix), None);
-        }
+    pub(crate) fn font_family_override(&self) -> Option<&str> {
+        self.font_family_override.as_deref()
     }
 
-    fn prepare_text_run(&self, source: &TextRun, origin: Point2D) -> TextRun {
+    #[cfg(test)]
+    pub(crate) fn prepare_text_run(&self, source: &TextRun, origin: Point2D) -> TextRun {
         let mut run = source.clone();
         if let Some(family) = self.font_family_override.as_deref() {
             run.font_family = family.to_string();
@@ -189,224 +126,17 @@ impl NativeBackend {
         run
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_image(
-        &mut self,
-        canvas: &skia_safe::Canvas,
-        rect: Rect,
-        image_id: u64,
-        encoded: &[u8],
-        _mode: ImageDrawMode,
-        _adjustments: ImageAdjustments,
-        opacity: f32,
-        corner_radius: f32,
-    ) {
-        let clipped = corner_radius > 0.0;
-        if clipped {
-            canvas.save();
-            canvas.clip_rrect(round_rect(rect, corner_radius), None, true);
-        }
-        let source = self.image_source(image_id, encoded);
-        self.draw_op(
-            canvas,
-            &DrawOp::Image {
-                source,
-                dst: to_jian_rect(rect),
-                opacity: opacity.clamp(0.0, 1.0),
-            },
-        );
-        if clipped {
-            canvas.restore();
-        }
-    }
-
-    pub fn fill_round_rect(
-        &mut self,
-        canvas: &skia_safe::Canvas,
-        rect: Rect,
-        radius: f32,
-        color: Color,
-    ) {
-        self.draw_op(
-            canvas,
-            &DrawOp::RoundedRect {
-                rect: to_jian_rect(rect),
-                radii: BorderRadii::uniform(radius.max(0.0)),
-                paint: solid(color),
-            },
-        );
-    }
-
-    pub fn stroke_round_rect(
-        &mut self,
-        canvas: &skia_safe::Canvas,
-        rect: Rect,
-        radius: f32,
-        color: Color,
-        width: f32,
-    ) {
-        self.draw_op(
-            canvas,
-            &DrawOp::RoundedRect {
-                rect: to_jian_rect(rect),
-                radii: BorderRadii::uniform(radius.max(0.0)),
-                paint: stroke(color, width),
-            },
-        );
-    }
-
-    pub fn fill_linear_gradient(
-        &mut self,
-        canvas: &skia_safe::Canvas,
-        rect: Rect,
-        radius: f32,
-        stops: &[(f32, Color)],
-        angle_deg: f32,
-        opacity: f32,
-    ) {
-        self.draw_op(
-            canvas,
-            &DrawOp::LinearGradientRect {
-                rect: to_jian_rect(rect),
-                radii: BorderRadii::uniform(radius.max(0.0)),
-                gradient: LinearGradient {
-                    angle_deg,
-                    stops: gradient_stops(stops),
-                    opacity: opacity.clamp(0.0, 1.0),
-                },
-                stroke: None,
-            },
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn fill_radial_gradient(
-        &mut self,
-        canvas: &skia_safe::Canvas,
-        rect: Rect,
-        radius: f32,
-        stops: &[(f32, Color)],
-        cx: f32,
-        cy: f32,
-        extent: f32,
-        opacity: f32,
-    ) {
-        self.draw_op(
-            canvas,
-            &DrawOp::RadialGradientRect {
-                rect: to_jian_rect(rect),
-                radii: BorderRadii::uniform(radius.max(0.0)),
-                gradient: RadialGradient {
-                    cx,
-                    cy,
-                    radius: extent,
-                    stops: gradient_stops(stops),
-                    opacity: opacity.clamp(0.0, 1.0),
-                },
-                stroke: None,
-            },
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn fill_mesh_gradient(
-        &mut self,
-        canvas: &skia_safe::Canvas,
-        rect: Rect,
-        radius: f32,
-        rows: u32,
-        cols: u32,
-        colors: &[Color],
-        opacity: f32,
-    ) {
-        self.draw_op(
-            canvas,
-            &DrawOp::MeshGradientRect {
-                rect: to_jian_rect(rect),
-                radii: BorderRadii::uniform(radius.max(0.0)),
-                gradient: MeshGradient {
-                    rows,
-                    cols,
-                    colors: colors.iter().map(|color| color.to_jian()).collect(),
-                    opacity: opacity.clamp(0.0, 1.0),
-                },
-                stroke: None,
-            },
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn fill_shader(
-        &mut self,
-        canvas: &skia_safe::Canvas,
-        rect: Rect,
-        radius: f32,
-        sksl: &str,
-        uniforms: &[(&str, &[f32])],
-        opacity: f32,
-        fallback: Color,
-    ) {
-        self.draw_op(
-            canvas,
-            &DrawOp::ShaderRect {
-                rect: to_jian_rect(rect),
-                radii: BorderRadii::uniform(radius.max(0.0)),
-                shader: ShaderSpec {
-                    sksl: sksl.to_owned(),
-                    uniforms: uniforms
-                        .iter()
-                        .map(|(name, values)| ShaderUniform {
-                            name: (*name).to_owned(),
-                            values: values.to_vec(),
-                        })
-                        .collect(),
-                    opacity: opacity.clamp(0.0, 1.0),
-                    fallback: fallback.to_jian(),
-                },
-                stroke: None,
-            },
-        );
-    }
-
-    pub fn fill_drop_shadow(
-        &mut self,
-        canvas: &skia_safe::Canvas,
-        rect: Rect,
-        radius: f32,
-        blur: f32,
-        color: Color,
-    ) {
-        self.draw_op(
-            canvas,
-            &DrawOp::ShadowedRect {
-                rect: to_jian_rect(rect),
-                radii: BorderRadii::uniform(radius.max(0.0)),
-                shadow: ShadowSpec {
-                    color: color.to_jian(),
-                    dx: 0.0,
-                    dy: 2.0,
-                    blur: blur.max(0.0),
-                    spread: 0.0,
-                },
-            },
-        );
-    }
-
-    pub fn svg_path(&mut self, d: &str, rect: Rect) -> Option<skia_safe::Path> {
-        let path = self.parsed_svg_path(d)?;
-        let bounds = path.compute_tight_bounds();
+    pub fn svg_path(&mut self, d: &str, rect: Rect) -> Option<Vec<PathSeg>> {
+        let segments = self.parsed_svg_path(d)?;
+        let bounds = compute_path_bounds(&segments)?;
         if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
             return None;
         }
-        let mut matrix = skia_safe::Matrix::new_identity();
-        matrix.set_scale_translate(
-            (rect.size.x / bounds.width(), rect.size.y / bounds.height()),
-            (
-                rect.origin.x - bounds.left * rect.size.x / bounds.width(),
-                rect.origin.y - bounds.top * rect.size.y / bounds.height(),
-            ),
-        );
-        Some(path.with_transform(&matrix))
+        let sx = rect.size.x / bounds.width();
+        let sy = rect.size.y / bounds.height();
+        let tx = rect.origin.x - bounds.left * sx;
+        let ty = rect.origin.y - bounds.top * sy;
+        Some(transform_segments(&segments, sx, sy, tx, ty))
     }
 
     pub fn svg_path_with_viewbox(
@@ -414,78 +144,31 @@ impl NativeBackend {
         d: &str,
         rect: Rect,
         viewbox: f32,
-    ) -> Option<skia_safe::Path> {
+    ) -> Option<Vec<PathSeg>> {
         if viewbox <= 0.0 || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
             return None;
         }
-        let path = self.parsed_svg_path(d)?;
+        let segments = self.parsed_svg_path(d)?;
         let scale = (rect.size.x / viewbox).min(rect.size.y / viewbox);
         let scaled_viewbox = viewbox * scale;
-        let mut matrix = skia_safe::Matrix::new_identity();
-        matrix.set_scale_translate(
-            (scale, scale),
-            (
-                rect.origin.x + (rect.size.x - scaled_viewbox) / 2.0,
-                rect.origin.y + (rect.size.y - scaled_viewbox) / 2.0,
-            ),
-        );
-        Some(path.with_transform(&matrix))
+        let tx = rect.origin.x + (rect.size.x - scaled_viewbox) * 0.5;
+        let ty = rect.origin.y + (rect.size.y - scaled_viewbox) * 0.5;
+        Some(transform_segments(&segments, scale, scale, tx, ty))
     }
 
-    /// Returns the parsed, untransformed path for `d`, reusing a cached
-    /// parse when available. Cloning a `skia_safe::Path` is cheap (it is
-    /// ref-counted internally), so cache hits avoid the string parse
-    /// entirely while still letting each caller apply its own transform.
-    fn parsed_svg_path(&mut self, d: &str) -> Option<skia_safe::Path> {
+    fn parsed_svg_path(&mut self, d: &str) -> Option<Vec<PathSeg>> {
         if let Some(cached) = self.svg_paths.get(d) {
             return Some(cached.clone());
         }
-        let path = skia_safe::utils::parse_path::from_svg(d)?;
+        let segments = parse_svg_path(d).ok()?;
+        if segments.is_empty() {
+            return None;
+        }
         if self.svg_paths.len() >= SVG_PATH_CACHE_CAP {
             self.svg_paths.clear();
         }
-        self.svg_paths.insert(d.to_owned(), path.clone());
-        Some(path)
-    }
-
-    pub fn fill_inner_shadow_svg_path(
-        &self,
-        canvas: &skia_safe::Canvas,
-        path: &skia_safe::Path,
-        offset: Point2D,
-        blur: f32,
-        color: Color,
-    ) {
-        let mut transform = skia_safe::Matrix::new_identity();
-        transform.set_translate((offset.x, offset.y));
-        let shifted = path.with_transform(&transform);
-        canvas.save();
-        canvas.clip_path(path, skia_safe::ClipOp::Intersect, true);
-        canvas.save_layer(&SaveLayerRec::default());
-        let mut paint = skia_paint(color, PaintStyle::Fill, 0.0);
-        canvas.draw_path(path, &paint);
-        paint.set_blend_mode(skia_safe::BlendMode::DstOut);
-        if blur > 0.0 {
-            paint.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, blur * 0.5, false));
-        }
-        canvas.draw_path(&shifted, &paint);
-        canvas.restore();
-        canvas.restore();
-    }
-
-    pub fn push_blur_layer(&self, canvas: &skia_safe::Canvas, sigma: f32) {
-        if sigma <= 0.0 {
-            canvas.save();
-            return;
-        }
-        let mut paint = skia_safe::Paint::default();
-        paint.set_image_filter(image_filters::blur(
-            (sigma, sigma),
-            skia_safe::TileMode::Decal,
-            None,
-            None,
-        ));
-        canvas.save_layer(&SaveLayerRec::default().paint(&paint));
+        self.svg_paths.insert(d.to_owned(), segments.clone());
+        Some(segments)
     }
 
     pub fn measure_text(
@@ -496,9 +179,9 @@ impl NativeBackend {
         weight: u16,
         italic: bool,
     ) -> f32 {
-        let family = self.font_family_for_measure(family);
+        let family = self.font_family_for_measure(family).map(str::to_owned);
         self.text_metrics
-            .measure_width(text, font_size, family, weight, italic)
+            .measure_width(text, font_size, family.as_deref(), weight, italic)
     }
 
     pub fn measure_text_metrics(
@@ -509,9 +192,13 @@ impl NativeBackend {
         weight: u16,
         italic: bool,
     ) -> TextMetrics {
-        let family = self.font_family_override.as_deref().or(family);
+        let family = self
+            .font_family_override
+            .as_deref()
+            .or(family)
+            .map(str::to_owned);
         self.text_metrics
-            .measure(text, font_size, family, weight, italic)
+            .measure(text, font_size, family.as_deref(), weight, italic)
     }
 
     fn font_family_for_measure<'a>(&'a self, requested: Option<&'a str>) -> Option<&'a str> {
@@ -519,10 +206,8 @@ impl NativeBackend {
     }
 
     /// Resolve an encoded source by the stable caller-provided image ID.
-    ///
-    /// The first ID-to-bytes binding wins. Later lookups clone the cached Arc
-    /// without reading or comparing `encoded`, so every cache hit stays O(1).
-    fn image_source(&mut self, image_id: u64, encoded: &[u8]) -> ImageSource {
+    /// The first ID-to-bytes binding wins.
+    pub(crate) fn image_source(&mut self, image_id: u64, encoded: &[u8]) -> ImageSource {
         self.image_tick = self.image_tick.wrapping_add(1);
         let tick = self.image_tick;
         match self.image_sources.entry(image_id) {
@@ -541,12 +226,6 @@ impl NativeBackend {
         }
     }
 
-    /// Drops the least-recently-used `image_sources` entries once the cache
-    /// exceeds `IMAGE_SOURCE_CACHE_CAP`. A static asset that gets evicted
-    /// this way isn't lost - its caller re-supplies the same `encoded`
-    /// bytes on its next draw, which simply re-inserts it - so this only
-    /// trades a little decode/alloc churn under sustained pressure (a live
-    /// frame stream) for a bounded memory footprint.
     fn evict_image_sources_if_over_cap(&mut self) {
         while self.image_sources.len() > IMAGE_SOURCE_CACHE_CAP {
             let Some(victim) = self
@@ -562,69 +241,68 @@ impl NativeBackend {
     }
 }
 
-pub fn to_jian_rect(rect: Rect) -> JianRect {
-    JianRect::new(
-        Point::new(rect.origin.x, rect.origin.y),
-        Size::new(rect.size.x, rect.size.y),
+pub fn compute_path_bounds(segments: &[PathSeg]) -> Option<PathBounds> {
+    let mut left = f32::INFINITY;
+    let mut top = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    let mut include = |x: f32, y: f32| {
+        if x.is_finite() && y.is_finite() {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+    };
+    for seg in segments {
+        match *seg {
+            PathSeg::MoveTo([x, y]) | PathSeg::LineTo([x, y]) => include(x, y),
+            PathSeg::QuadTo([x1, y1], [x2, y2]) => {
+                include(x1, y1);
+                include(x2, y2);
+            }
+            PathSeg::CubicTo([x1, y1], [x2, y2], [x3, y3]) => {
+                include(x1, y1);
+                include(x2, y2);
+                include(x3, y3);
+            }
+            PathSeg::Close => {}
+        }
+    }
+    (left.is_finite() && top.is_finite() && right.is_finite() && bottom.is_finite()).then_some(
+        PathBounds {
+            left,
+            top,
+            right,
+            bottom,
+        },
     )
 }
 
-pub fn to_sk_rect(rect: Rect) -> skia_safe::Rect {
-    skia_safe::Rect::from_xywh(rect.origin.x, rect.origin.y, rect.size.x, rect.size.y)
-}
-
-pub fn skia_paint(color: Color, style: PaintStyle, width: f32) -> skia_safe::Paint {
-    let mut paint = skia_safe::Paint::new(
-        skia_safe::Color4f::new(color.r, color.g, color.b, color.a),
-        None,
-    );
-    paint.set_anti_alias(true);
-    paint.set_style(style);
-    paint.set_stroke_width(width);
-    paint
-}
-
-fn solid(color: Color) -> Paint {
-    let mut paint = Paint::solid(color.to_jian());
-    paint.opacity = color.a.clamp(0.0, 1.0);
-    paint
-}
-
-fn stroke(color: Color, width: f32) -> Paint {
-    Paint {
-        fill: None,
-        stroke: Some(StrokeOp {
-            color: color.to_jian(),
-            width: width.max(0.0),
-        }),
-        opacity: color.a.clamp(0.0, 1.0),
-    }
-}
-
-fn gradient_stops(stops: &[(f32, Color)]) -> Vec<GradientStop> {
-    stops
+fn transform_segments(segments: &[PathSeg], sx: f32, sy: f32, tx: f32, ty: f32) -> Vec<PathSeg> {
+    let xf = |[x, y]: [f32; 2]| [x * sx + tx, y * sy + ty];
+    segments
         .iter()
-        .map(|(offset, color)| GradientStop {
-            offset: offset.clamp(0.0, 1.0),
-            color: color.to_jian(),
+        .map(|seg| match *seg {
+            PathSeg::MoveTo(p) => PathSeg::MoveTo(xf(p)),
+            PathSeg::LineTo(p) => PathSeg::LineTo(xf(p)),
+            PathSeg::QuadTo(c, p) => PathSeg::QuadTo(xf(c), xf(p)),
+            PathSeg::CubicTo(c1, c2, p) => PathSeg::CubicTo(xf(c1), xf(c2), xf(p)),
+            PathSeg::Close => PathSeg::Close,
         })
         .collect()
-}
-
-fn round_rect(rect: Rect, radius: f32) -> skia_safe::RRect {
-    skia_safe::RRect::new_rect_xy(to_sk_rect(rect), radius, radius)
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use jian_core::render::{DrawOp, ImageSource};
-    use jian_widgets::{Color, Point2D, Rect, TextLayout};
+    use jian_core::render::ImageSource;
+    use jian_widgets::{Color, Painter, Point2D, Rect, TextLayout};
 
-    use crate::render::RasterSurface;
+    use crate::render::{FramePainter, RasterSurface};
 
-    use super::NativeBackend;
+    use super::{compute_path_bounds, NativeBackend};
 
     const SNAPSHOT_REGULAR: &[u8] =
         include_bytes!("../../tests/fonts/NotoSansSC-Regular.subset.ttf");
@@ -640,7 +318,7 @@ mod tests {
         let path = backend
             .svg_path_with_viewbox(FOLDER_ICON, target, 24.0)
             .expect("folder icon should parse");
-        let bounds = path.compute_tight_bounds();
+        let bounds = compute_path_bounds(&path).expect("folder bounds");
 
         assert!((bounds.width() / bounds.height() - 18.0 / 14.0).abs() < 0.001);
         assert!(bounds.width() < target.size.x);
@@ -672,8 +350,7 @@ mod tests {
             "second call with the same `d` must reuse the cached parse"
         );
 
-        // Different target rects must still produce independently transformed paths.
-        assert_ne!(first.compute_tight_bounds(), second.compute_tight_bounds());
+        assert_ne!(compute_path_bounds(&first), compute_path_bounds(&second));
     }
 
     #[test]
@@ -746,8 +423,6 @@ mod tests {
 
     #[test]
     fn image_source_cache_stays_bounded_under_sustained_fresh_ids() {
-        // Simulates a live frame stream (the browser spectator panel): a
-        // fresh `image_id` per decoded frame, well past the cache cap.
         let mut backend = NativeBackend::new(1.0);
         for id in 0..(super::IMAGE_SOURCE_CACHE_CAP as u64 + 50) {
             backend.image_source(id, b"frame bytes");
@@ -763,33 +438,18 @@ mod tests {
         }
         assert_eq!(backend.image_sources.len(), super::IMAGE_SOURCE_CACHE_CAP);
 
-        // id 1 is untouched since insertion; id 0 is "hot" (re-drawn every
-        // tick, like a chrome icon) and gets touched again right before the
-        // cache tips over capacity.
         backend.image_source(0, b"static asset bytes");
         backend.image_source(super::IMAGE_SOURCE_CACHE_CAP as u64, b"new entry");
 
-        assert!(
-            backend
-                .image_sources
-                .contains_key(&(super::IMAGE_SOURCE_CACHE_CAP as u64)),
-            "the newly inserted entry must survive its own insertion"
-        );
-        assert!(
-            backend.image_sources.contains_key(&0),
-            "a recently re-touched entry must not be evicted"
-        );
-        assert!(
-            !backend.image_sources.contains_key(&1),
-            "the least-recently-used entry should be evicted, not an arbitrary one"
-        );
+        assert!(backend
+            .image_sources
+            .contains_key(&(super::IMAGE_SOURCE_CACHE_CAP as u64)));
+        assert!(backend.image_sources.contains_key(&0));
+        assert!(!backend.image_sources.contains_key(&1));
     }
 
     #[test]
     fn evicted_static_asset_id_is_transparently_recreated_on_next_draw() {
-        // An evicted static asset isn't lost - the caller always re-supplies
-        // its own encoded bytes on the next draw, so eviction only costs a
-        // re-insert, never stale/missing content.
         let mut backend = NativeBackend::new(1.0);
         for id in 0..(super::IMAGE_SOURCE_CACHE_CAP as u64 + 1) {
             backend.image_source(id, b"static asset bytes");
@@ -830,7 +490,7 @@ mod tests {
 
     #[test]
     fn injected_family_overrides_paint_and_measure_requests() {
-        jian_skia::register_bundled_fonts(vec![
+        let _ = jian_text::register_bundled_fonts(vec![
             SNAPSHOT_REGULAR.to_vec(),
             SNAPSHOT_SEMIBOLD.to_vec(),
         ]);
@@ -904,67 +564,51 @@ mod tests {
     }
 
     #[test]
-    fn cached_text_picture_matches_direct_jian_pixels() {
-        jian_skia::with_font_lock(assert_cached_text_picture_matches_direct_jian_pixels);
-    }
-
-    fn assert_cached_text_picture_matches_direct_jian_pixels() {
+    fn wgpu_text_rendering_is_deterministic_across_repeated_draws() {
         const DPI: f32 = 1.5;
         const WIDTH: u32 = 480;
         const HEIGHT: u32 = 144;
+        let _ = jian_text::register_bundled_fonts(vec![
+            SNAPSHOT_REGULAR.to_vec(),
+            SNAPSHOT_SEMIBOLD.to_vec(),
+        ]);
         let layout = TextLayout::single_run(
             "Cached text 文字",
-            "system-ui",
+            "Zode Snapshot Sans SC",
             17.0,
             Color::BLACK.to_jian(),
             Point2D::new(3.25, 2.5),
         )
         .with_font_weight(600);
         let origin = Point2D::new(21.5, 19.25);
-        // Two logical pixels are three whole device pixels at 1.5x. The
-        // relocated draw must therefore reuse the same cached phase.
-        let moved_origin = Point2D::new(origin.x + 2.0, origin.y + 2.0);
-        let mut cached_backend = NativeBackend::new(DPI);
-        let direct_run = cached_backend.prepare_text_run(&layout.runs()[0], origin);
-        let moved_direct_run = cached_backend.prepare_text_run(&layout.runs()[0], moved_origin);
+        let mut backend = NativeBackend::new(DPI);
 
-        let mut direct = RasterSurface::new(WIDTH, HEIGHT).expect("direct surface");
-        direct.canvas().clear(skia_safe::Color::WHITE);
-        direct.canvas().scale((DPI, DPI));
-        let mut jian = jian_skia::SkiaBackend::new();
-        jian.draw_on_canvas(direct.canvas(), &DrawOp::Text(direct_run));
+        let mut first = RasterSurface::new(WIDTH, HEIGHT).expect("first surface");
+        first.clear(Color::WHITE);
+        first.set_scale(DPI);
+        {
+            let mut painter = FramePainter::new(&mut backend, &mut first);
+            painter.draw_text(&layout, origin);
+        }
 
-        let mut moved_direct = RasterSurface::new(WIDTH, HEIGHT).expect("moved direct surface");
-        moved_direct.canvas().clear(skia_safe::Color::WHITE);
-        moved_direct.canvas().scale((DPI, DPI));
-        jian.draw_on_canvas(moved_direct.canvas(), &DrawOp::Text(moved_direct_run));
+        let mut second = RasterSurface::new(WIDTH, HEIGHT).expect("second surface");
+        second.clear(Color::WHITE);
+        second.set_scale(DPI);
+        {
+            let mut painter = FramePainter::new(&mut backend, &mut second);
+            painter.draw_text(&layout, origin);
+        }
 
-        let mut first = RasterSurface::new(WIDTH, HEIGHT).expect("first cached surface");
-        first.canvas().clear(skia_safe::Color::WHITE);
-        first.canvas().scale((DPI, DPI));
-        cached_backend.draw_text(first.canvas(), &layout, origin);
-
-        let mut second = RasterSurface::new(WIDTH, HEIGHT).expect("hit surface");
-        second.canvas().clear(skia_safe::Color::WHITE);
-        second.canvas().scale((DPI, DPI));
-        cached_backend.draw_text(second.canvas(), &layout, moved_origin);
-
-        let mut direct_pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
-        let mut moved_direct_pixels = vec![0; direct_pixels.len()];
-        let mut first_pixels = vec![0; direct_pixels.len()];
-        let mut second_pixels = vec![0; direct_pixels.len()];
-        assert!(direct.read_rgba8(&mut direct_pixels));
-        assert!(moved_direct.read_rgba8(&mut moved_direct_pixels));
+        let mut first_pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
+        let mut second_pixels = vec![0; first_pixels.len()];
         assert!(first.read_rgba8(&mut first_pixels));
         assert!(second.read_rgba8(&mut second_pixels));
-        assert_eq!(
-            first_pixels, direct_pixels,
-            "cache miss changed text pixels"
+        assert_eq!(first_pixels, second_pixels);
+        assert!(
+            first_pixels
+                .chunks_exact(4)
+                .any(|px| px[0] < 200 || px[1] < 200 || px[2] < 200),
+            "expected visible dark text pixels on white background"
         );
-        assert_eq!(
-            second_pixels, moved_direct_pixels,
-            "cache hit changed text pixels"
-        );
-        assert_eq!(cached_backend.text_pictures.stats(), (1, 1, 0, 1));
     }
 }

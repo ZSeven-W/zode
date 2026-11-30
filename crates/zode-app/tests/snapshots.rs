@@ -253,13 +253,12 @@ fn render_scene_at_scale(state: &zode_app_model::ZodeAppState, scale: f32) -> Ve
     let physical_width = (WIDTH as f32 * scale).round() as u32;
     let physical_height = (HEIGHT as f32 * scale).round() as u32;
     let mut surface = RasterSurface::new(physical_width, physical_height).unwrap();
-    let canvas = surface.canvas();
-    canvas.clear(skia_safe::Color::WHITE);
-    canvas.scale((scale, scale));
+    surface.clear(jian_widgets::Color::WHITE);
+    surface.set_scale(scale);
     let theme = zode_app::preferences::theme_for_state(state);
     {
         let mut backend = NativeBackend::new(scale);
-        let mut painter = FramePainter::new(&mut backend, canvas);
+        let mut painter = FramePainter::new(&mut backend, &mut surface);
         WorkspaceShell::paint(
             &mut painter,
             JianRect::xywh(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
